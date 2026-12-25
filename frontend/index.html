@@ -760,7 +760,7 @@
   <div class="rn-cards" id="rn-cards" aria-live="polite"></div>
   <p class="rn-note" id="rn-note"></p>
 
-  <div class="card pl-card perm-renewals-add">
+  <div class="card pl-card perm-renewals-add" id="rn-add-card" hidden>
     <div class="pl-card-head">
       <div class="pl-card-title"><span class="pl-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span><div><h3>Add a renewal</h3><p>What is to be renewed, when, how much it costs, who paid, and its documents.</p></div></div>
     </div>
@@ -790,6 +790,7 @@
   <div class="card pl-card">
     <div class="pl-card-head">
       <div class="pl-card-title"><span class="pl-ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg></span><div><h3>All renewals</h3><p id="rn-count"></p></div></div>
+      <button type="button" class="btn btn-primary btn-sm perm-renewals-add hdr-add" onclick="rnOpenAdd()">+ Add renewal</button>
     </div>
     <div class="pl-filters rn-filters" role="search" aria-label="Search and filter renewals">
       <label class="pl-flt pl-flt-search"><span>Search</span><input type="search" data-rnf="q" placeholder="Type, description or who paid&hellip;" autocomplete="off"></label>
@@ -1010,7 +1011,7 @@
   <div class="card">
     <div class="card-header">
       <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg></span> All Users</div>
-      <button type="button" class="btn btn-primary btn-sm" onclick="dlgOpenById('user-create-card','sm')">＋ Create user</button>
+      <button type="button" class="btn btn-primary btn-sm hdr-add" onclick="dlgOpenById('user-create-card','sm')">＋ Create user</button>
       <div class="export-menu rm ">
         <button type="button" class="btn btn-outline btn-sm rm-btn" aria-haspopup="menu" aria-expanded="false"><span class="rm-label">Export</span><span class="caret" aria-hidden="true">▾</span></button>
         <div class="export-pop" role="menu" aria-label="Choose a report format" hidden>

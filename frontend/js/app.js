@@ -3542,6 +3542,7 @@ function addChosenFiles(files) {
 function renderChosen() {
   document.getElementById('rn-chosen').innerHTML = RN.chosen.map((f, i) => `<li><span class="rn-chosen-name">${esc(f.name)}</span> <small>${esc(fileSize(f.size))}</small><button type="button" class="rn-file-x" data-rn-chosen-del="${i}" aria-label="Remove ${esc(f.name)}">×</button></li>`).join('');
 }
+function rnOpenAdd() { dlgOpen(document.getElementById('rn-add-card'), { size: 'md', host: document.getElementById('section-renewals'), focus: '#rn-type' }); }
 function clearRenewalForm() {
   ['rn-type', 'rn-date', 'rn-amount', 'rn-paidby', 'rn-desc'].forEach(id => { document.getElementById(id).value = ''; });
   RN.chosen = []; renderChosen(); document.getElementById('rn-error').textContent = '';
@@ -3562,6 +3563,7 @@ async function saveRenewal() {
     }
     showToast(`Renewal saved${files.length ? ` with ${plural(files.length - failed.length, 'document')}` : ''}.`);
     clearRenewalForm();
+    if (!failed.length && document.getElementById('rn-add-card').closest('.dlg-ov')) dlgClose(true);
     if (failed.length) err.textContent = `The renewal was saved, but ${plural(failed.length, 'document')} could not be uploaded: ${failed.join('; ')}. Add them from the list below.`;
     RN.filter.status = 'active'; loadRenewals(); refreshBell(true);
   } catch (e) { err.textContent = e.message || 'Could not save. Please try again.'; }
@@ -4410,7 +4412,7 @@ function dlgOpen(el, o = {}) {
     const h = document.createElement('div'); h.className = 'dlg-head'; h.textContent = o.title || el.dataset.title || '';
     box.appendChild(h); el.classList.add('dlg-body');
   } else el.classList.add('dlg-card');
-  el.hidden = false; box.appendChild(el); ov.appendChild(box); document.body.appendChild(ov);
+  el.hidden = false; box.appendChild(el); ov.appendChild(box); (o.host || document.body).appendChild(ov);
   document.body.classList.add('dlg-lock');
   let down = false;
   ov.addEventListener('mousedown', e => { down = e.target === ov; });

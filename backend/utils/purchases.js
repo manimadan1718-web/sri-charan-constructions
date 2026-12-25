@@ -53,6 +53,8 @@ function parsePurchase(b) {
   const supplierR = text(b.supplier, 120, 'The supplier'); if (supplierR.error) return { error: supplierR.error.replace('The supplier is needed.', 'Enter the supplier.') };
   const vehicleR = text(b.vehicle_no, 40, 'The vehicle number'); if (vehicleR.error) return { error: vehicleR.error.replace('The vehicle number is needed.', 'Enter the vehicle number.') };
   const itemR = text(b.item_name, 120, 'The item name');  if (itemR.error) return { error: itemR.error.replace('The item name is needed.', 'Enter the item name.') };
+  const transport = clean(b.transport, 100000);
+  if (transport.length > 120) return { error: 'The transport name is too long (120 characters at most).' };
   const site = siteR.value, supplier = supplierR.value, vehicle_no = vehicleR.value, item_name = itemR.value;
   if (!VEHICLE_RE.test(vehicle_no)) return { error: 'The vehicle number can only contain letters, numbers, spaces and - . / & ( ) , _' };
 
@@ -61,7 +63,7 @@ function parsePurchase(b) {
   if (E === null || b.empty_weight === '' || b.empty_weight == null) return { error: 'Enter the empty weight in kg (numbers only, up to 3 decimals).' };
   if (L > MAX_WEIGHT_KG * 1000 || E > MAX_WEIGHT_KG * 1000) return { error: `A weight cannot be more than ${MAX_WEIGHT_KG.toLocaleString('en-IN')} kg.` };
   if (L <= E) return { error: 'The load weight must be more than the empty weight.' };
-  return { value: { purchase_date: date, site, supplier, vehicle_no, item_name, load_weight: fromMilli(L), empty_weight: fromMilli(E), net_weight: fromMilli(L - E) } };
+  return { value: { purchase_date: date, site, supplier, vehicle_no, transport, item_name, load_weight: fromMilli(L), empty_weight: fromMilli(E), net_weight: fromMilli(L - E) } };
 }
 
 module.exports = {

@@ -536,6 +536,9 @@ const Purchases = {
   removeAttachment(path) {
     return apiFetch('/purchases/attachment', { method: 'DELETE', body: JSON.stringify({ path }) });
   },
+  exportReport(body) {
+    return apiFetch('/purchases/export', { method: 'POST', body: JSON.stringify(body), asBlob: true });
+  },
   create(payload) {
     return apiFetch('/purchases', { method: 'POST', body: JSON.stringify(payload) });
   },

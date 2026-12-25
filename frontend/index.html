@@ -669,6 +669,10 @@
         <input type="text" id="pu-vehicle" maxlength="40" list="pu-vehicles" autocomplete="off" placeholder="e.g. KA 05 AB 1234">
       </div>
       <div class="form-group">
+        <label for="pu-transport">Transport <span class="reason-hint">(optional — transporter / lorry owner)</span></label>
+        <input type="text" id="pu-transport" maxlength="120" list="pu-transports" autocomplete="off" placeholder="e.g. Sri Murugan Transport">
+      </div>
+      <div class="form-group">
         <label for="pu-item">Item name *</label>
         <input type="text" id="pu-item" maxlength="120" list="pu-items" autocomplete="off" placeholder="e.g. M-Sand, 20 mm metal, cement">
       </div>
@@ -696,6 +700,7 @@
     <div class="btn-group">
       <button type="button" class="btn btn-primary" id="pu-save" onclick="savePurchase()">Save purchase</button>
       <button type="button" class="btn btn-outline" onclick="resetPuForm()">Clear</button>
+      <button type="button" class="btn btn-outline" id="pu-close" onclick="hidePuForm()">Close</button>
     </div>
   </div>
 
@@ -706,7 +711,7 @@
     </div>
     <div class="table-wrap">
       <table class="pu-table">
-        <thead><tr><th>Date</th><th>Site</th><th>Supplier</th><th>Vehicle</th><th>Item</th><th>Net (kg)</th><th>File</th></tr></thead>
+        <thead><tr><th>Date</th><th>Site</th><th>Supplier</th><th>Vehicle</th><th>Transport</th><th>Item</th><th class="num">Net (kg)</th><th>File</th></tr></thead>
         <tbody id="pu-mine-body"></tbody>
       </table>
     </div>
@@ -715,7 +720,9 @@
   <div class="card" id="pu-list-card" hidden>
     <div class="card-header">
       <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg></span> All purchases</div>
-      <span class="doc-count" id="pu-count"></span>
+      <div class="pu-head-actions"><span class="doc-count" id="pu-count"></span>
+        <button type="button" class="btn btn-outline btn-sm" id="pu-export-btn" onclick="openPuExport()">Export <span id="pu-sel-badge" class="pu-sel-badge" hidden></span></button>
+        <button type="button" class="btn btn-primary btn-sm" id="pu-new-btn" onclick="showPuForm()" hidden>+ New purchase</button></div>
     </div>
     <div class="log-filters pu-filters">
       <input type="date" id="pu-filter-from" onchange="loadPuList()" aria-label="From date">
@@ -726,7 +733,7 @@
     </div>
     <div class="table-wrap">
       <table class="pu-table">
-        <thead><tr><th>Date</th><th>Site</th><th>Supplier</th><th>Vehicle</th><th>Item</th><th>Load (kg)</th><th>Empty (kg)</th><th>Net (kg)</th><th>File</th><th>Saved by</th><th class="perm-purchases-edit">Actions</th></tr></thead>
+        <thead><tr><th class="pu-chk"><input type="checkbox" id="pu-sel-all" onchange="togglePuAll(this.checked)" aria-label="Select all purchases shown"></th><th>Date</th><th>Site</th><th>Supplier</th><th>Vehicle</th><th>Transport</th><th>Item</th><th class="num">Load (kg)</th><th class="num">Empty (kg)</th><th class="num">Net (kg)</th><th>File</th><th>Saved by</th><th class="perm-purchases-edit">Actions</th></tr></thead>
         <tbody id="pu-body"></tbody>
       </table>
     </div>
@@ -1611,6 +1618,50 @@
   </div>
 </div>
 
+<!-- ═══════════════════════════════ EXPORT PURCHASES ═══════════════════════════════ -->
+<div class="modal-overlay" id="pu-export-overlay" onclick="if(event.target===this) closePuExport()">
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pu-ex-title">
+    <div class="card-header">
+      <div class="card-title" id="pu-ex-title">Export purchases</div>
+      <button type="button" class="btn btn-outline btn-sm" onclick="closePuExport()">Close</button>
+    </div>
+    <div class="form-group">
+      <label>What to export</label>
+      <div class="pu-radios" id="pu-ex-scope"></div>
+    </div>
+    <div class="form-group">
+      <label for="pu-ex-layout">Type of report</label>
+      <select id="pu-ex-layout">
+        <optgroup label="Full list">
+          <option value="list">List of purchases (one row per load, with total)</option>
+          <option value="by_date">List grouped by date, with subtotals</option>
+          <option value="by_site">List grouped by site, with subtotals</option>
+          <option value="by_supplier">List grouped by supplier, with subtotals</option>
+          <option value="by_item">List grouped by item, with subtotals</option>
+        </optgroup>
+        <optgroup label="Totals only">
+          <option value="sum_date">Summary by date</option>
+          <option value="sum_site">Summary by site</option>
+          <option value="sum_supplier">Summary by supplier</option>
+          <option value="sum_item">Summary by item</option>
+        </optgroup>
+      </select>
+    </div>
+    <div class="form-group">
+      <label>File type</label>
+      <div class="pu-radios">
+        <label class="pu-radio"><input type="radio" name="pu-ex-format" value="xlsx" checked> Excel (.xlsx)</label>
+        <label class="pu-radio"><input type="radio" name="pu-ex-format" value="pdf"> PDF</label>
+      </div>
+    </div>
+    <div class="form-error" id="pu-ex-error" role="alert"></div>
+    <div class="btn-group">
+      <button type="button" class="btn btn-primary" id="pu-ex-go" onclick="runPuExport()">Download</button>
+      <button type="button" class="btn btn-outline" onclick="closePuExport()">Cancel</button>
+    </div>
+  </div>
+</div>
+
 <!-- ═══════════════════════════════ EDIT PURCHASE (Admin) ═══════════════════════════════ -->
 <div class="modal-overlay" id="pu-edit-overlay" onclick="if(event.target===this) closePuEdit()">
   <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="pu-edit-title">
@@ -1623,6 +1674,7 @@
       <div class="form-group"><label for="pue-site">Site *</label><select id="pue-site"><option value="">Select site…</option></select></div>
       <div class="form-group"><label for="pue-supplier">Supplier *</label><input type="text" id="pue-supplier" maxlength="120" list="pu-suppliers" autocomplete="off"></div>
       <div class="form-group"><label for="pue-vehicle">Vehicle No. *</label><input type="text" id="pue-vehicle" maxlength="40" list="pu-vehicles" autocomplete="off"></div>
+      <div class="form-group"><label for="pue-transport">Transport</label><input type="text" id="pue-transport" maxlength="120" list="pu-transports" autocomplete="off"></div>
       <div class="form-group"><label for="pue-item">Item name *</label><input type="text" id="pue-item" maxlength="120" list="pu-items" autocomplete="off"></div>
       <div class="form-group"><label for="pue-load">Load weight (kg) *</label><input type="number" id="pue-load" min="0" step="any" inputmode="decimal"></div>
       <div class="form-group"><label for="pue-empty">Empty weight (kg) *</label><input type="number" id="pue-empty" min="0" step="any" inputmode="decimal"></div>
@@ -1646,6 +1698,7 @@
 <datalist id="pu-suppliers"></datalist>
 <datalist id="pu-items"></datalist>
 <datalist id="pu-vehicles"></datalist>
+<datalist id="pu-transports"></datalist>
 
 <datalist id="unload-points-list"></datalist>
 <datalist id="pay-employees"></datalist>

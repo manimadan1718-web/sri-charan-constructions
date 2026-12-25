@@ -25,7 +25,7 @@ const rawFile = express.raw({ type: () => true, limit: docs.MAX_BYTES });
 
 /** What the browser may see of a purchase — never the storage path. */
 const publicRow = p => ({
-  id: p.id, purchase_date: p.purchase_date, site: p.site, supplier: p.supplier, vehicle_no: p.vehicle_no, item_name: p.item_name,
+  id: p.id, purchase_date: p.purchase_date, site: p.site, supplier: p.supplier, vehicle_no: p.vehicle_no, transport: p.transport || '', item_name: p.item_name,
   load_weight: Number(p.load_weight), empty_weight: Number(p.empty_weight), net_weight: Number(p.net_weight),
   has_file: !!p.attachment_path, file_name: p.attachment_name || null,
   file_size: p.attachment_size == null ? null : Number(p.attachment_size),
@@ -88,7 +88,7 @@ router.get('/mine', requirePerm('purchases.add'), async (req, res) => {
 // ── GET /api/purchases/suggestions  (Supervisor + Admin) — suppliers, items and vehicles used before ──
 router.get('/suggestions', requirePerm('purchases.add'), async (req, res) => {
   try {
-    const { data, error } = await supabase.from('purchases').select('supplier, item_name, vehicle_no, created_at')
+    const { data, error } = await supabase.from('purchases').select('*')
       .order('created_at', { ascending: false }).range(0, 1999);
     if (error) throw error;
     const pick = key => {
@@ -100,9 +100,9 @@ router.get('/suggestions', requirePerm('purchases.add'), async (req, res) => {
       }
       return out.sort((a, b) => a.localeCompare(b));
     };
-    res.json({ success: true, suppliers: pick('supplier'), items: pick('item_name'), vehicles: pick('vehicle_no') });
+    res.json({ success: true, suppliers: pick('supplier'), items: pick('item_name'), vehicles: pick('vehicle_no'), transports: pick('transport') });
   } catch (err) {
-    if (pur.isMissingPurchases(err)) return res.json({ success: true, suppliers: [], items: [], vehicles: [] });
+    if (pur.isMissingPurchases(err)) return res.json({ success: true, suppliers: [], items: [], vehicles: [], transports: [] });
     serverError(res, err, 'GET /purchases/suggestions');
   }
 });
@@ -173,6 +173,7 @@ router.post('/', requirePerm('purchases.add'), async (req, res) => {
       if (tErr) throw tErr;
       if (taken && taken.length) return res.status(409).json({ error: 'That file is already attached to another purchase.' });
     }
+    if (!v.transport) delete v.transport;            // (an empty transport is not sent, so saving also works before the database update is run)
     const row = {
       ...v,
       attachment_path: a.value ? a.value.path : null, attachment_name: a.value ? a.value.name : null,
@@ -190,6 +191,7 @@ router.post('/', requirePerm('purchases.add'), async (req, res) => {
       changes: [
         { field: 'Date', from: null, to: fmtDateDMY(v.purchase_date) }, { field: 'Site', from: null, to: v.site },
         { field: 'Supplier', from: null, to: v.supplier }, { field: 'Vehicle', from: null, to: v.vehicle_no },
+        ...(v.transport ? [{ field: 'Transport', from: null, to: v.transport }] : []),
         { field: 'Item', from: null, to: v.item_name },
         { field: 'Load weight', from: null, to: pur.kg(v.load_weight) }, { field: 'Empty weight', from: null, to: pur.kg(v.empty_weight) },
         { field: 'Net weight', from: null, to: pur.kg(v.net_weight) },
@@ -199,6 +201,98 @@ router.post('/', requirePerm('purchases.add'), async (req, res) => {
     res.status(201).json({ success: true, data: publicRow(data) });
   } catch (err) {
     sendError(res, err, 'POST /purchases');
+  }
+});
+
+// ── POST /api/purchases/export   (Owner + Admin) — Excel or PDF of selected / filtered / all purchases ──
+// Body: { format: 'xlsx'|'pdf', scope: 'selected'|'filtered'|'all', ids?, from?, to?, site?, q?, layout: 'list'|'by_site'|'by_supplier'|'by_item'|'by_date'|'sum_site'|'sum_supplier'|'sum_item'|'sum_date' }
+const tableReports = require('../utils/tableReports');
+const reportsUtil = require('../utils/reports');
+const LAYOUTS = {
+  list: { title: 'Purchases' },
+  by_site: { group: 'site', label: 'Site', title: 'Purchases by site' }, by_supplier: { group: 'supplier', label: 'Supplier', title: 'Purchases by supplier' },
+  by_item: { group: 'item_name', label: 'Item', title: 'Purchases by item' }, by_date: { group: 'purchase_date', label: 'Date', title: 'Purchases by date' },
+  sum_site: { group: 'site', label: 'Site', title: 'Purchase summary by site', summary: true }, sum_supplier: { group: 'supplier', label: 'Supplier', title: 'Purchase summary by supplier', summary: true },
+  sum_item: { group: 'item_name', label: 'Item', title: 'Purchase summary by item', summary: true }, sum_date: { group: 'purchase_date', label: 'Date', title: 'Purchase summary by date', summary: true },
+};
+const numCol = (key, header, w) => ({ key, header, width: w, weight: w, align: 'right', numFmt: '#,##0.###', fmt: n => Number(n).toLocaleString('en-IN', { maximumFractionDigits: 3 }) });
+const cmp = (a, b) => String(a).localeCompare(String(b), 'en', { sensitivity: 'base' });
+router.post('/export', requirePerm('purchases.view'), async (req, res) => {
+  try {
+    const b = req.body || {}, format = b.format === 'pdf' ? 'pdf' : b.format === 'xlsx' ? 'xlsx' : null;
+    if (!format) return res.status(400).json({ error: 'Choose Excel or PDF.' });
+    const layout = LAYOUTS[b.layout] ? b.layout : 'list', L = LAYOUTS[layout];
+    const scope = ['selected', 'filtered', 'all'].includes(b.scope) ? b.scope : 'filtered';
+    let rows = [], subtitle = '';
+    if (scope === 'selected') {
+      const ids = Array.isArray(b.ids) ? [...new Set(b.ids.map(String))].filter(i => ID_RE.test(i)).slice(0, 2000) : [];
+      if (!ids.length) return res.status(400).json({ error: 'Tick the purchases to export first.' });
+      for (let i = 0; i < ids.length; i += 200) {
+        const { data, error } = await supabase.from('purchases').select('*').in('id', ids.slice(i, i + 200));
+        if (error) throw error;
+        rows = rows.concat(data || []);
+      }
+      subtitle = `${rows.length} selected purchase${rows.length === 1 ? '' : 's'}`;
+    } else {
+      const f = scope === 'all' ? {} : { from: b.from, to: b.to, site: docs.clean(b.site, 100), term: termOf(b.q) };
+      if (f.from && !pur.validDate(f.from)) return res.status(400).json({ error: 'The "from" date is not valid.' });
+      if (f.to && !pur.validDate(f.to)) return res.status(400).json({ error: 'The "to" date is not valid.' });
+      const { data, error } = await fetchAll(() => {
+        let q = supabase.from('purchases').select('*').order('purchase_date', { ascending: true }).order('created_at', { ascending: true }).order('id', { ascending: true });
+        if (f.from) q = q.gte('purchase_date', f.from);
+        if (f.to) q = q.lte('purchase_date', f.to);
+        if (f.site) q = q.eq('site', f.site);
+        if (f.term) q = q.or(`supplier.ilike.%${f.term}%,item_name.ilike.%${f.term}%,vehicle_no.ilike.%${f.term}%`);
+        return q;
+      }, 20000);
+      if (error) throw error;
+      rows = data;
+      const bits = [];
+      if (f.from || f.to) bits.push(`${f.from ? fmtDateDMY(f.from) : 'start'} to ${f.to ? fmtDateDMY(f.to) : 'today'}`);
+      if (f.site) bits.push(f.site);
+      if (f.term) bits.push(`search "${f.term}"`);
+      subtitle = scope === 'all' ? 'All purchases' : bits.length ? bits.join(' · ') : 'All purchases (no filter)';
+    }
+    if (!rows.length) return res.status(400).json({ error: 'There are no purchases to export.' });
+    rows.sort((x, y) => cmp(x.purchase_date, y.purchase_date) || cmp(x.created_at || '', y.created_at || ''));
+
+    const milli = r => pur.toMilli(r.net_weight) || 0, mL = r => pur.toMilli(r.load_weight) || 0, mE = r => pur.toMilli(r.empty_weight) || 0;
+    const sums = list => ({ n: list.length, load: pur.fromMilli(list.reduce((a, r) => a + mL(r), 0)), empty: pur.fromMilli(list.reduce((a, r) => a + mE(r), 0)), net: pur.fromMilli(list.reduce((a, r) => a + milli(r), 0)) });
+    let columns, out = [];
+    if (L.summary) {
+      columns = [{ key: 'name', header: L.label, width: 34, weight: 34 }, numCol('n', 'Loads', 9), numCol('load', 'Load (kg)', 15), numCol('empty', 'Empty (kg)', 15), numCol('net', 'Net (kg)', 15), numCol('tonnes', 'Net (tonnes)', 14)];
+      const by = new Map(); rows.forEach(r => { const k = L.group === 'purchase_date' ? r.purchase_date : (r[L.group] || '(none)'); (by.get(k) || by.set(k, []).get(k)).push(r); });
+      [...by.keys()].sort(cmp).forEach(k => { const s = sums(by.get(k)); out.push({ name: L.group === 'purchase_date' ? fmtDateDMY(k) : k, n: s.n, load: s.load, empty: s.empty, net: s.net, tonnes: s.net / 1000 }); });
+      const t = sums(rows); out.push({ _kind: 'total', name: 'TOTAL', n: t.n, load: t.load, empty: t.empty, net: t.net, tonnes: t.net / 1000 });
+    } else {
+      columns = [{ key: 'date', header: 'Date', width: 12, weight: 11 }, { key: 'site', header: 'Site', width: 26, weight: 20, wrap: true }, { key: 'supplier', header: 'Supplier', width: 24, weight: 20, wrap: true },
+        { key: 'vehicle', header: 'Vehicle', width: 15, weight: 13 }, { key: 'transport', header: 'Transport', width: 18, weight: 14, wrap: true }, { key: 'item', header: 'Item', width: 16, weight: 13, wrap: true },
+        numCol('load', 'Load (kg)', 12), numCol('empty', 'Empty (kg)', 12), numCol('net', 'Net (kg)', 12), numCol('tonnes', 'Net (t)', 10), { key: 'saved', header: 'Saved by', width: 14, weight: 12 }, { key: 'file', header: 'File', width: 18, weight: 12, wrap: true }];
+      const line = r => ({ date: fmtDateDMY(r.purchase_date), site: r.site, supplier: r.supplier, vehicle: r.vehicle_no, transport: r.transport || '', item: r.item_name, load: Number(r.load_weight), empty: Number(r.empty_weight), net: Number(r.net_weight), tonnes: Number(r.net_weight) / 1000, saved: r.created_by_name || '', file: r.attachment_name || '' });
+      const totalRow = (label, list, kind) => { const s = sums(list); return { _kind: kind, date: label, load: s.load, empty: s.empty, net: s.net, tonnes: s.net / 1000 }; };
+      if (L.group) {
+        const by = new Map(); rows.forEach(r => { const k = r[L.group] || '(none)'; (by.get(k) || by.set(k, []).get(k)).push(r); });
+        [...by.keys()].sort(cmp).forEach(k => {
+          out.push({ _kind: 'section', _label: `${L.label}: ${L.group === 'purchase_date' ? fmtDateDMY(k) : k}  ·  ${by.get(k).length} load${by.get(k).length === 1 ? '' : 's'}` });
+          by.get(k).forEach(r => out.push(line(r)));
+          out.push(totalRow('Subtotal', by.get(k), 'subtotal'));
+        });
+      } else rows.forEach(r => out.push(line(r)));
+      out.push(totalRow('TOTAL', rows, 'total'));
+    }
+    const title = L.title, t = sums(rows);
+    const meta = { user: reportsUtil.cleanText(req.user.name, 60) || 'user', subtitle: `${subtitle} · ${t.n} load${t.n === 1 ? '' : 's'} · net ${pur.kg(t.net)}` };
+    const args = { sheetName: 'Purchases', title, columns, rows: out, meta };
+    const buffer = format === 'xlsx' ? await tableReports.buildTableXlsx(args) : await tableReports.buildTablePdf(args);
+    await logActivity(req, { category: 'purchase', action: 'report_exported', entityType: 'report', entityLabel: `${format === 'xlsx' ? 'Excel' : 'PDF'} report · ${title} · ${t.n} purchase${t.n === 1 ? '' : 's'}` });
+    res.set({
+      'Content-Type': format === 'xlsx' ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'application/pdf',
+      'Content-Disposition': `attachment; filename="SCC-purchases-${reportsUtil.todayStamp()}.${format}"`,
+      'Content-Length': buffer.length, 'Cache-Control': 'no-store',
+    });
+    res.send(Buffer.from(buffer));
+  } catch (err) {
+    sendError(res, err, 'POST /purchases/export');
   }
 });
 
@@ -222,12 +316,14 @@ router.put('/:id', requirePerm('purchases.edit'), async (req, res) => {
     if (v.site !== before.site) changes.push({ field: 'Site', from: before.site, to: v.site });
     if (v.supplier !== before.supplier) changes.push({ field: 'Supplier', from: before.supplier, to: v.supplier });
     if (v.vehicle_no !== before.vehicle_no) changes.push({ field: 'Vehicle', from: before.vehicle_no, to: v.vehicle_no });
+    if (v.transport !== (before.transport || '')) changes.push({ field: 'Transport', from: before.transport || null, to: v.transport || null });
     if (v.item_name !== before.item_name) changes.push({ field: 'Item', from: before.item_name, to: v.item_name });
     if (v.load_weight !== Number(before.load_weight)) changes.push({ field: 'Load weight', from: pur.kg(before.load_weight), to: pur.kg(v.load_weight) });
     if (v.empty_weight !== Number(before.empty_weight)) changes.push({ field: 'Empty weight', from: pur.kg(before.empty_weight), to: pur.kg(v.empty_weight) });
     if (v.net_weight !== Number(before.net_weight)) changes.push({ field: 'Net weight', from: pur.kg(before.net_weight), to: pur.kg(v.net_weight) });
 
     const patch = { ...v };
+    if (!patch.transport && !before.transport) delete patch.transport;
     const oldPath = before.attachment_path;
     if (a.value) {
       patch.attachment_path = a.value.path; patch.attachment_name = a.value.name; patch.attachment_size = a.value.size; patch.attachment_ext = a.value.ext;

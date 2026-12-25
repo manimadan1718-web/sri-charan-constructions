@@ -4149,7 +4149,7 @@ window.addEventListener('unhandledrejection', ev => {
    PURCHASES — material that arrives at a site.   Net weight = Load weight − Empty weight (kg)
    Supervisors add · the Owner and Admin see everything · the Admin edits / deletes (with a reason)
    ═══════════════════════════════════════════════════════════════════════════════ */
-const PU = { inited: false, att: null, uploading: false, saving: false, mine: [], list: [], editing: null, editAtt: undefined, editBusy: false, editUploading: false };
+const PU = { sel: new Set(), total: 0, formOpen: false, inited: false, att: null, uploading: false, saving: false, mine: [], list: [], editing: null, editAtt: undefined, editBusy: false, editUploading: false };
 
 const puMilli = v => {                       // "24,850.5" → 24850500 (thousandths of a kg), or null when it is not a plain weight
   const t = String(v ?? '').trim().replace(/,/g, '');
@@ -4183,7 +4183,7 @@ function readPu(prefix) {
   const g = id => document.getElementById(prefix + '-' + id).value;
   return {
     purchase_date: g('date'), site: g('site'), supplier: tidy(g('supplier')), vehicle_no: tidy(g('vehicle')),
-    item_name: tidy(g('item')), load_weight: String(g('load')).trim(), empty_weight: String(g('empty')).trim(),
+    transport: tidy(g('transport')), item_name: tidy(g('item')), load_weight: String(g('load')).trim(), empty_weight: String(g('empty')).trim(),
   };
 }
 
@@ -4198,6 +4198,7 @@ function checkPu(v) {
   if (!v.vehicle_no) return { id: 'vehicle', msg: 'Enter the vehicle number.' };
   if (v.vehicle_no.length > 40) return { id: 'vehicle', msg: 'The vehicle number is too long (40 characters at most).' };
   if (!PU_VEHICLE_RE.test(v.vehicle_no)) return { id: 'vehicle', msg: 'The vehicle number can only contain letters, numbers, spaces and - . / & ( ) , _' };
+  if (v.transport.length > 120) return { id: 'transport', msg: 'The transport name is too long (120 characters at most).' };
   if (!v.item_name) return { id: 'item', msg: 'Enter the item name.' };
   if (v.item_name.length > 120) return { id: 'item', msg: 'The item name is too long (120 characters at most).' };
   if (v.load_weight === '' || puMilli(v.load_weight) === null) return { id: 'load', msg: 'Enter the load weight in kg (numbers only, up to 3 decimals).' };
@@ -4212,12 +4213,16 @@ function initPurchases() {
   if (!me) return;
   const canAdd = can('purchases.add');
   const canList = can('purchases.view');
-  document.getElementById('pu-form-card').hidden = !canAdd;
+  // People who can see the list open the form with the "New purchase" button; supervisors (no list) always see it.
+  document.getElementById('pu-form-card').hidden = !canAdd || (canList && !PU.formOpen);
+  document.getElementById('pu-close').hidden = !canList;
+  document.getElementById('pu-new-btn').hidden = !(canAdd && canList && !PU.formOpen);
   document.getElementById('pu-mine-card').hidden = !(canAdd && !canList);          // "recently saved by you" for people who cannot see the full list
   document.getElementById('pu-list-card').hidden = !canList;
   if (!PU.inited) {
     PU.inited = true;
     document.getElementById('pu-date').value = today();
+    document.getElementById('pu-body').addEventListener('change', ev => { const c = ev.target.closest('[data-pu-sel]'); if (c) { if (c.checked) PU.sel.add(c.dataset.puSel); else PU.sel.delete(c.dataset.puSel); puSelUi(); } });
     ['pu', 'pue'].forEach(p => ['load', 'empty'].forEach(k => document.getElementById(`${p}-${k}`).addEventListener('input', () => updatePuNet(p))));
   }
   if (canAdd) loadPuSuggestions();
@@ -4229,7 +4234,7 @@ async function loadPuSuggestions() {
   try {
     const r = await Purchases.suggestions();
     const fill = (id, list) => { document.getElementById(id).innerHTML = (list || []).map(v => `<option value="${esc(v)}"></option>`).join(''); };
-    fill('pu-suppliers', r.suppliers); fill('pu-items', r.items); fill('pu-vehicles', r.vehicles);
+    fill('pu-suppliers', r.suppliers); fill('pu-items', r.items); fill('pu-vehicles', r.vehicles); fill('pu-transports', r.transports);
   } catch { /* suggestions are a convenience — typing still works */ }
 }
 
@@ -4284,7 +4289,7 @@ function resetPuForm(saved = false) {
   if (saved) { PU.att = null; document.getElementById('pu-file-info').hidden = true; } else dropPuFile();
   const site = document.getElementById('pu-site').value;
   document.getElementById('pu-file').value = '';
-  ['pu-supplier', 'pu-vehicle', 'pu-item', 'pu-load', 'pu-empty'].forEach(id => { document.getElementById(id).value = ''; });
+  ['pu-supplier', 'pu-vehicle', 'pu-transport', 'pu-item', 'pu-load', 'pu-empty'].forEach(id => { document.getElementById(id).value = ''; });
   document.getElementById('pu-date').value = today();
   document.getElementById('pu-site').value = saved ? site : '';          // after a save, the site is kept for the next purchase
   document.getElementById('pu-error').textContent = '';
@@ -4325,11 +4330,12 @@ function puFileCell(r) {
 }
 
 function puRowHtml(r, full) {
-  return `
+  return `${full ? `<td class="pu-chk"><input type="checkbox" data-pu-sel="${esc(r.id)}" ${PU.sel.has(String(r.id)) ? 'checked' : ''} aria-label="Select the purchase from ${esc(r.supplier)}"></td>` : ''}
     <td>${esc(fmtDate(r.purchase_date))}</td>
     <td>${esc(r.site)}</td>
     <td><strong>${esc(r.supplier)}</strong></td>
     <td>${esc(r.vehicle_no)}</td>
+    <td>${esc(r.transport || '')}</td>
     <td>${esc(r.item_name)}</td>
     ${full ? `<td class="num">${esc(puNum(r.load_weight))}</td><td class="num">${esc(puNum(r.empty_weight))}</td>` : ''}
     <td class="num"><strong>${esc(puNum(r.net_weight))}</strong></td>
@@ -4343,7 +4349,7 @@ async function loadPuMine() {
   const body = document.getElementById('pu-mine-body');
   document.getElementById('pu-mine-count').textContent = PU.mine.length ? `${PU.mine.length} saved` : '';
   body.innerHTML = '';
-  if (!PU.mine.length) { body.innerHTML = '<tr class="empty-row"><td colspan="7">Nothing saved by you yet.</td></tr>'; return; }
+  if (!PU.mine.length) { body.innerHTML = '<tr class="empty-row"><td colspan="8">Nothing saved by you yet.</td></tr>'; return; }
   PU.mine.forEach(r => { const tr = document.createElement('tr'); tr.innerHTML = puRowHtml(r, false); body.appendChild(tr); });
 }
 
@@ -4364,15 +4370,66 @@ async function loadPuList() {
   catch (e) { if (seq === puListSeq) showToast('' + (e.message || 'Could not load the purchases.'), true); return; }
   if (seq !== puListSeq) return;                         // a newer search is already on its way
   PU.list = r.data || [];
+  PU.total = r.total_count || 0;
+  { const here = new Set(PU.list.map(x => String(x.id))); PU.sel.forEach(id => { if (!here.has(id)) PU.sel.delete(id); }); }       // only rows that are on screen stay ticked
   const body = document.getElementById('pu-body');
   document.getElementById('pu-count').textContent = r.total_count ? `${r.total_count} purchase${r.total_count === 1 ? '' : 's'}` : '';
   body.innerHTML = '';
   const filtered = from || to || document.getElementById('pu-filter-site').value || document.getElementById('pu-filter-q').value.trim();
-  if (!PU.list.length) body.innerHTML = `<tr class="empty-row"><td colspan="${10 + (can('purchases.edit') ? 1 : 0)}">${filtered ? 'No purchases match these filters.' : 'No purchases yet.'}</td></tr>`;
+  if (!PU.list.length) body.innerHTML = `<tr class="empty-row"><td colspan="${12 + (can('purchases.edit') ? 1 : 0)}">${filtered ? 'No purchases match these filters.' : 'No purchases yet.'}</td></tr>`;
   PU.list.forEach(x => { const tr = document.createElement('tr'); tr.innerHTML = puRowHtml(x, true); body.appendChild(tr); });
   document.getElementById('pu-footer').innerHTML = r.total_count
     ? `<strong>Net total: ${esc(puKg(r.net_total))}</strong> (${esc(puTonnes(r.net_total))}) across ${r.total_count} purchase${r.total_count === 1 ? '' : 's'}${r.truncated ? ` — showing the newest ${PU.list.length}; narrow the dates to see the rest.` : ''}`
     : '';
+  puSelUi();
+}
+
+/* ── New purchase button, selection and export ───────────────────────────────── */
+function showPuForm() {
+  PU.formOpen = true; initPurchases();
+  const card = document.getElementById('pu-form-card');
+  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  setTimeout(() => document.getElementById('pu-site').focus(), 300);
+}
+function hidePuForm() {
+  PU.formOpen = false; initPurchases();
+  document.getElementById('pu-list-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+function puSelUi() {
+  const n = PU.sel.size, badge = document.getElementById('pu-sel-badge'), all = document.getElementById('pu-sel-all');
+  if (badge) { badge.hidden = !n; badge.textContent = `${n} selected`; }
+  if (all) { all.checked = !!PU.list.length && PU.list.every(x => PU.sel.has(String(x.id))); all.indeterminate = !all.checked && n > 0; }
+}
+function togglePuAll(on) {
+  PU.list.forEach(x => { if (on) PU.sel.add(String(x.id)); else PU.sel.delete(String(x.id)); });
+  document.querySelectorAll('#pu-body [data-pu-sel]').forEach(c => { c.checked = on; });
+  puSelUi();
+}
+function openPuExport() {
+  const n = PU.sel.size, filtered = !!(document.getElementById('pu-filter-from').value || document.getElementById('pu-filter-to').value || document.getElementById('pu-filter-site').value || document.getElementById('pu-filter-q').value.trim());
+  const opt = (v, label, off, on) => `<label class="pu-radio ${off ? 'off' : ''}"><input type="radio" name="pu-ex-scope" value="${v}" ${off ? 'disabled' : ''} ${on ? 'checked' : ''}> ${label}</label>`;
+  document.getElementById('pu-ex-scope').innerHTML =
+    opt('selected', `Only the ticked purchases (${n})`, !n, n > 0) +
+    opt('filtered', filtered ? `Everything matching the filters now (${PU.total})` : `All purchases shown (${PU.total})`, !PU.total, !n) +
+    (filtered ? opt('all', 'All purchases, ignoring the filters', false, false) : '');
+  document.getElementById('pu-ex-error').textContent = '';
+  document.getElementById('pu-export-overlay').classList.add('open');
+}
+function closePuExport() { document.getElementById('pu-export-overlay').classList.remove('open'); }
+async function runPuExport() {
+  const err = document.getElementById('pu-ex-error'), btn = document.getElementById('pu-ex-go');
+  const scope = (document.querySelector('input[name="pu-ex-scope"]:checked') || {}).value, format = (document.querySelector('input[name="pu-ex-format"]:checked') || {}).value;
+  if (!scope) { err.textContent = 'Choose what to export.'; return; }
+  const body = { format, scope, layout: document.getElementById('pu-ex-layout').value };
+  if (scope === 'selected') body.ids = [...PU.sel];
+  if (scope === 'filtered') Object.assign(body, { from: document.getElementById('pu-filter-from').value, to: document.getElementById('pu-filter-to').value, site: document.getElementById('pu-filter-site').value, q: document.getElementById('pu-filter-q').value.trim() });
+  err.textContent = ''; btn.disabled = true; btn.textContent = 'Preparing…';
+  try {
+    const blob = await Purchases.exportReport(body);
+    saveBlob(blob, `SCC-purchases-${today()}.${format}`);
+    closePuExport(); showToast(`${format === 'pdf' ? 'PDF' : 'Excel'} downloaded.`);
+  } catch (e) { err.textContent = e.message || 'The report could not be prepared.'; }
+  finally { btn.disabled = false; btn.textContent = 'Download'; }
 }
 
 /* ── Opening the attached file ──────────────────────────────────────────────── */
@@ -4410,7 +4467,7 @@ function openPuEdit(id) {
   PU.editing = row; PU.editAtt = undefined;
   const set = (k, v) => { document.getElementById('pue-' + k).value = v; };
   set('date', row.purchase_date); setSelectValue('pue-site', row.site);
-  set('supplier', row.supplier); set('vehicle', row.vehicle_no); set('item', row.item_name);
+  set('supplier', row.supplier); set('vehicle', row.vehicle_no); set('transport', row.transport || ''); set('item', row.item_name);
   set('load', row.load_weight); set('empty', row.empty_weight);
   document.getElementById('pue-file').value = '';
   document.getElementById('pue-error').textContent = '';
@@ -4460,6 +4517,7 @@ async function savePuEdit() {
   if (v.site !== row.site)             changes.push({ field: 'Site', from: row.site, to: v.site });
   if (v.supplier !== row.supplier)     changes.push({ field: 'Supplier', from: row.supplier, to: v.supplier });
   if (v.vehicle_no !== row.vehicle_no) changes.push({ field: 'Vehicle', from: row.vehicle_no, to: v.vehicle_no });
+  if (v.transport !== (row.transport || '')) changes.push({ field: 'Transport', from: row.transport || null, to: v.transport || null });
   if (v.item_name !== row.item_name)   changes.push({ field: 'Item', from: row.item_name, to: v.item_name });
   if (load !== row.load_weight)        changes.push({ field: 'Load weight', from: puKg(row.load_weight), to: puKg(load) });
   if (empty !== row.empty_weight)      changes.push({ field: 'Empty weight', from: puKg(row.empty_weight), to: puKg(empty) });

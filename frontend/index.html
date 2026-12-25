@@ -581,7 +581,7 @@
 
 <!-- ═══════════════════════════════ DOCUMENTS (Owner + Admin) ═══════════════ -->
 <div class="section" id="section-documents">
-  <div class="card perm-documents-upload" id="doc-upload-card">
+  <div class="card perm-documents-upload" id="doc-upload-card" hidden>
     <div class="card-header">
       <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/></svg></span> Upload a document <span class="badge">OWNER · ADMIN</span></div>
     </div>
@@ -621,6 +621,7 @@
     <div class="card-header">
       <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg></span> Stored documents</div>
       <span class="doc-count" id="doc-count"></span>
+      <button type="button" class="btn btn-primary btn-sm perm-documents-upload" onclick="dlgOpenById('doc-upload-card','md')">+ Upload document</button>
     </div>
     <div class="log-filters">
       <select id="doc-filter-category" onchange="loadDocuments()" aria-label="Filter by type"><option value="">All types</option></select>
@@ -698,6 +699,7 @@
     </div>
     <div class="form-error" id="pu-error" role="alert"></div>
     <div class="btn-group">
+      <button type="button" class="btn btn-outline" id="pu-save-more" onclick="savePurchase(true)">Save &amp; add another</button>
       <button type="button" class="btn btn-primary" id="pu-save" onclick="savePurchase()">Save purchase</button>
       <button type="button" class="btn btn-outline" onclick="resetPuForm()">Clear</button>
       <button type="button" class="btn btn-outline" id="pu-close" onclick="hidePuForm()">Close</button>
@@ -875,6 +877,8 @@
         </div>
       </div>
     </div>
+    <div class="btn-group"><button type="button" class="btn btn-primary" onclick="dlgOpenById('inv-vehicle-form','sm')">＋ Add Vehicle</button></div>
+    <div class="dlg-src" id="inv-vehicle-form" data-title="Add vehicle / machine" hidden>
     <div class="form-grid">
       <div class="form-group">
         <label for="inv-vehicle-no">Vehicle / Machine No. *</label>
@@ -887,6 +891,7 @@
     </div>
     <div class="btn-group">
       <button class="btn btn-primary" onclick="addVehicle()">＋ Add Vehicle</button>
+    </div>
     </div>
 
     <div class="table-wrap" style="margin-top:18px;">
@@ -908,6 +913,8 @@
         </div>
       </div>
     </div>
+    <div class="btn-group"><button type="button" class="btn btn-primary" onclick="dlgOpenById('inv-site-form','sm')">＋ Add Site</button></div>
+    <div class="dlg-src" id="inv-site-form" data-title="Add site" hidden>
     <div class="form-grid">
       <div class="form-group">
         <label for="inv-site-name">Site Name *</label>
@@ -920,6 +927,7 @@
     </div>
     <div class="btn-group">
       <button class="btn btn-primary" onclick="addSite()">＋ Add Site</button>
+    </div>
     </div>
 
     <div class="table-wrap" style="margin-top:18px;">
@@ -941,6 +949,8 @@
         </div>
       </div>
     </div>
+    <div class="btn-group"><button type="button" class="btn btn-primary" onclick="dlgOpenById('inv-operator-form','sm')">＋ Add Operator</button></div>
+    <div class="dlg-src" id="inv-operator-form" data-title="Add operator / driver" hidden>
     <div class="form-grid">
       <div class="form-group">
         <label for="inv-operator-name">Name *</label>
@@ -953,6 +963,7 @@
     </div>
     <div class="btn-group">
       <button class="btn btn-primary" onclick="addOperator()">＋ Add Operator</button>
+    </div>
     </div>
 
     <div class="table-wrap" style="margin-top:18px;">
@@ -968,7 +979,7 @@
 <!-- ═══════════════════════════════ USERS (Admin) ══════════════════════════════ -->
 <div class="section" id="section-users">
 
-  <div class="card">
+  <div class="card" id="user-create-card" hidden>
     <div class="card-header">
       <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg></span> Create User <span class="badge">Admin</span></div>
     </div>
@@ -999,6 +1010,7 @@
   <div class="card">
     <div class="card-header">
       <div class="card-title"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg></span> All Users</div>
+      <button type="button" class="btn btn-primary btn-sm" onclick="dlgOpenById('user-create-card','sm')">＋ Create user</button>
       <div class="export-menu rm ">
         <button type="button" class="btn btn-outline btn-sm rm-btn" aria-haspopup="menu" aria-expanded="false"><span class="rm-label">Export</span><span class="caret" aria-hidden="true">▾</span></button>
         <div class="export-pop" role="menu" aria-label="Choose a report format" hidden>

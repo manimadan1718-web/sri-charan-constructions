@@ -1214,6 +1214,7 @@ async function addVehicle() {
   if (!vehicle_no) { showToast('Vehicle / Machine No. is required.', true); return; }
   try {
     await Inventory.addVehicle({ vehicle_no, type });
+    dlgClose(true);
     showToast('Vehicle added!');
     document.getElementById('inv-vehicle-no').value = '';
     document.getElementById('inv-vehicle-type').value = '';
@@ -1241,6 +1242,7 @@ async function addOperator() {
   if (!name) { showToast('Operator name is required.', true); return; }
   try {
     await Inventory.addOperator({ name, phone });
+    dlgClose(true);
     showToast('Operator added!');
     document.getElementById('inv-operator-name').value = '';
     document.getElementById('inv-operator-phone').value = '';
@@ -1268,6 +1270,7 @@ async function addSite() {
   if (!name) { showToast('Site name is required.', true); return; }
   try {
     await Inventory.addSite({ name, location });
+    dlgClose(true);
     showToast('Site added!');
     document.getElementById('inv-site-name').value = '';
     document.getElementById('inv-site-location').value = '';
@@ -1387,6 +1390,7 @@ async function createUser() {
 
   try {
     await Users.create({ name, pin, role });
+    dlgClose(true);
     showToast('User created!');
     document.getElementById('u-name').value = '';
     document.getElementById('u-pin').value  = '';
@@ -2895,7 +2899,7 @@ async function uploadDocument() {
       txt.textContent = f >= 1 ? 'Saving…' : `Uploading… ${Math.round(f * 100)}%`;
     });
     showToast('Document uploaded.');
-    resetDocForm();
+    resetDocForm(); dlgClose(true);
     loadDocuments();
   } catch (e) {
     err.textContent = e.message || 'The upload failed.';
@@ -3126,7 +3130,7 @@ function buildPlPanel(k) {
   document.getElementById(`pl-panel-${k}`).innerHTML = `
     <div class="pl-cards perm-payments-view" id="pl-cards-${k}"></div>
 
-    <div class="card pl-card perm-payments-add">
+    <div class="card pl-card perm-payments-add" id="pl-add-${k}" hidden>
       <div class="pl-card-head">
         <div class="pl-card-title"><span class="pl-ic">${PL_ICON.plus}</span><div><h3>Add ${label.toLowerCase()}</h3><p>Each line: the date, who we are paying, for what, how much is payable and how much has been paid. Balance is worked out for you.</p></div></div>
       </div>
@@ -3147,7 +3151,7 @@ function buildPlPanel(k) {
     <div class="card pl-card perm-payments-view">
       <div class="pl-card-head">
         <div class="pl-card-title"><span class="pl-ic">${PL_ICON.list}</span><div><h3>${label} — ledger</h3><p id="pl-count-${k}"></p></div></div>
-        ${plExportMenu(k)}
+        <div class="pl-head-actions"><button type="button" class="btn btn-primary btn-sm perm-payments-add" onclick="plOpenAdd('${k}')">+ Add ${label.toLowerCase()}</button>${plExportMenu(k)}</div>
       </div>
       ${plFilterBar(k)}
       <div class="table-wrap pl-wrap">
@@ -3160,11 +3164,12 @@ function buildPlPanel(k) {
     </div>
 
     <div class="card pl-card" id="pl-mine-${k}" hidden>
-      <div class="pl-card-head"><div class="pl-card-title"><span class="pl-ic">${PL_ICON.list}</span><div><h3>Saved by you</h3><p>Your latest lines. The owner and admin see the full ledger.</p></div></div></div>
+      <div class="pl-card-head"><div class="pl-card-title"><span class="pl-ic">${PL_ICON.list}</span><div><h3>Saved by you</h3><p>Your latest lines. The owner and admin see the full ledger.</p></div></div><button type="button" class="btn btn-primary btn-sm" onclick="plOpenAdd('${k}')">+ Add ${label.toLowerCase()}</button></div>
       <div class="table-wrap pl-wrap"><table class="pl-table"><thead><tr><th>Date</th><th>Site</th><th>Name</th><th>Item</th><th class="r">Payable</th><th class="r">Paid</th><th class="r">Balance</th><th>Paid By</th></tr></thead><tbody id="pl-mine-body-${k}"></tbody></table></div>
     </div>`;
 }
 
+function plOpenAdd(k) { dlgOpen(document.getElementById(`pl-add-${k}`), { size: 'wide', focus: `#pl-rows-${k} .pl-name` }); }
 function plAddLine(k, v = {}, focus = true) {
   const wrap = document.getElementById(`pl-rows-${k}`);
   if (wrap.children.length >= PL_MAX) { showToast(`At most ${PL_MAX} lines at a time.`, true); return; }
@@ -3230,6 +3235,7 @@ async function savePayments(k) {
     const res = await Payments.create({ kind: k, items: lines });
     showToast(`${res.count} line${res.count === 1 ? '' : 's'} saved to ${PL_LABEL[k]}.`);
     plClear(k); loadPlLedger(k);
+    if (document.getElementById(`pl-add-${k}`).closest('.dlg-ov')) dlgClose(true);
   } catch (e) { err.textContent = e.message || 'Could not save. Please try again.'; }
   finally { btn.disabled = false; }
 }
@@ -4214,9 +4220,9 @@ function initPurchases() {
   const canAdd = can('purchases.add');
   const canList = can('purchases.view');
   // People who can see the list open the form with the "New purchase" button; supervisors (no list) always see it.
-  document.getElementById('pu-form-card').hidden = !canAdd || (canList && !PU.formOpen);
+  document.getElementById('pu-form-card').hidden = !canAdd || (canList && !document.getElementById('pu-form-card').closest('.dlg-ov'));
   document.getElementById('pu-close').hidden = !canList;
-  document.getElementById('pu-new-btn').hidden = !(canAdd && canList && !PU.formOpen);
+  document.getElementById('pu-new-btn').hidden = !(canAdd && canList);
   document.getElementById('pu-mine-card').hidden = !(canAdd && !canList);          // "recently saved by you" for people who cannot see the full list
   document.getElementById('pu-list-card').hidden = !canList;
   if (!PU.inited) {
@@ -4296,7 +4302,7 @@ function resetPuForm(saved = false) {
   updatePuNet('pu');
 }
 
-async function savePurchase() {
+async function savePurchase(again) {
   if (PU.saving) return;
   const err = document.getElementById('pu-error');
   err.textContent = '';
@@ -4313,6 +4319,7 @@ async function savePurchase() {
     const r = await Purchases.create(body);
     showToast(`Purchase saved — net weight ${puKg(r.data.net_weight)}.`);
     resetPuForm(true);
+    if (document.getElementById('pu-form-card').closest('.dlg-ov')) { if (again) { dlgSnap(); document.getElementById('pu-supplier').focus(); } else dlgClose(true); }
     loadPuSuggestions();
     if (can('purchases.view')) loadPuList(); else loadPuMine();
   } catch (e) {
@@ -4385,16 +4392,56 @@ async function loadPuList() {
 }
 
 /* ── New purchase button, selection and export ───────────────────────────────── */
-function showPuForm() {
-  PU.formOpen = true; initPurchases();
-  const card = document.getElementById('pu-form-card');
-  card.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  setTimeout(() => document.getElementById('pu-site').focus(), 300);
+/* ── Dialogs: one centered box for every "add" form ──────────────────────────────────────────────── */
+const DLG = { stack: [] };
+function dlgSnapOf(el) { return [...el.querySelectorAll('input,select,textarea')].map(i => (i.type === 'checkbox' || i.type === 'radio') ? String(i.checked) : i.value).join('\u0001'); }
+function dlgSnap() { const d = DLG.stack[DLG.stack.length - 1]; if (d) d.snap = dlgSnapOf(d.el); }
+function dlgOpen(el, o = {}) {
+  if (!el || el.closest('.dlg-ov')) return;
+  const ov = document.createElement('div'); ov.className = 'dlg-ov';
+  const box = document.createElement('div'); box.className = 'dlg-box' + (o.size ? ' ' + o.size : '');
+  box.setAttribute('role', 'dialog'); box.setAttribute('aria-modal', 'true');
+  const ph = document.createComment('dlg'); el.parentNode.insertBefore(ph, el);
+  const d = { el, ov, ph, wasHidden: el.hidden, opener: document.activeElement, dirty: o.dirty, snap: '' };
+  const x = document.createElement('button'); x.type = 'button'; x.className = 'dlg-x'; x.setAttribute('aria-label', 'Close'); x.innerHTML = '&times;';
+  x.onclick = () => dlgClose();
+  box.appendChild(x);
+  if (el.classList.contains('dlg-src')) {
+    const h = document.createElement('div'); h.className = 'dlg-head'; h.textContent = o.title || el.dataset.title || '';
+    box.appendChild(h); el.classList.add('dlg-body');
+  } else el.classList.add('dlg-card');
+  el.hidden = false; box.appendChild(el); ov.appendChild(box); document.body.appendChild(ov);
+  document.body.classList.add('dlg-lock');
+  let down = false;
+  ov.addEventListener('mousedown', e => { down = e.target === ov; });
+  ov.addEventListener('click', e => { if (down && e.target === ov) dlgClose(); down = false; });
+  DLG.stack.push(d); d.snap = dlgSnapOf(el);
+  setTimeout(() => { const f = (o.focus && el.querySelector(o.focus)) || el.querySelector('input:not([type=hidden]):not([disabled]),select,textarea'); if (f) f.focus(); }, 60);
 }
-function hidePuForm() {
-  PU.formOpen = false; initPurchases();
-  document.getElementById('pu-list-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+function dlgOpenById(id, size) { dlgOpen(document.getElementById(id), { size }); }
+function dlgClose(force) {
+  const d = DLG.stack[DLG.stack.length - 1]; if (!d) return false;
+  if (!force && dlgSnapOf(d.el) !== d.snap && !confirm('Close without saving? What you typed will stay here until you reload.')) return false;
+  DLG.stack.pop();
+  d.el.classList.remove('dlg-card', 'dlg-body'); d.ph.parentNode.insertBefore(d.el, d.ph); d.ph.remove();
+  d.el.hidden = d.wasHidden; d.ov.remove();
+  if (!DLG.stack.length) document.body.classList.remove('dlg-lock');
+  if (d.opener && d.opener.focus && document.contains(d.opener)) { try { d.opener.focus(); } catch { /* fine */ } }
+  return true;
 }
+document.addEventListener('keydown', e => {
+  const d = DLG.stack[DLG.stack.length - 1]; if (!d) return;
+  if (e.key === 'Escape') { if (document.querySelector('.modal-overlay.open, .pr-modal:not([hidden])')) return; e.preventDefault(); dlgClose(); return; }
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { const b = d.el.querySelector('.btn-primary:not([disabled])'); if (b) { e.preventDefault(); b.click(); } return; }
+  if (e.key === 'Tab') {
+    const f = [...d.ov.querySelectorAll('button,input,select,textarea,a[href]')].filter(n => !n.disabled && n.offsetParent !== null);
+    if (!f.length) return; const a = f[0], z = f[f.length - 1];
+    if (e.shiftKey && document.activeElement === a) { e.preventDefault(); z.focus(); } else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus(); }
+  }
+});
+
+function showPuForm() { dlgOpen(document.getElementById('pu-form-card'), { size: 'md', focus: '#pu-site' }); }
+function hidePuForm() { dlgClose(); }
 function puSelUi() {
   const n = PU.sel.size, badge = document.getElementById('pu-sel-badge'), all = document.getElementById('pu-sel-all');
   if (badge) { badge.hidden = !n; badge.textContent = `${n} selected`; }

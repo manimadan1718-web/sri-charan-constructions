@@ -100,7 +100,7 @@ async function prAttReq() {
 }
 
 /* ───── Attendance Settings page ───── */
-const ATT_DEF = { full_day_hours: 8, half_day_hours: 4, late_after: '08:15', grace_minutes: 0, min_minutes_before_out: 2, auto_overtime: false, overtime_after_hours: 9, geofence_on: true, radius_m: 150, outside_action: 'block', max_accuracy_m: 200, selfie_required: true, device_lock: true, offline_allowed: true, offline_max_hours: 36, reminder_time: '19:00', allow_leave: true, allow_regularise: true, allow_permission: true, allow_overtime: true, leave_days_back: 30, leave_max_days: 31, regularise_days_back: 14, permission_max_hours: 8, overtime_max_hours: 12, max_login_fails: 5, lock_minutes: 15, session_days: 7, min_password_length: 6 };
+const ATT_DEF = { full_day_hours: 8, half_day_hours: 4, late_after: '08:15', grace_minutes: 0, min_minutes_before_out: 2, auto_overtime: false, overtime_after_hours: 9, geofence_on: true, radius_m: 150, outside_action: 'block', max_accuracy_m: 200, selfie_required: true, device_lock: true, offline_allowed: true, offline_max_hours: 36, reminder_time: '19:00', allow_leave: true, allow_regularise: true, allow_permission: true, allow_overtime: true, allow_muster: true, muster_days_back: 2, leave_days_back: 30, leave_max_days: 31, regularise_days_back: 14, permission_max_hours: 8, overtime_max_hours: 12, max_login_fails: 5, lock_minutes: 15, session_days: 7, min_password_length: 6 };
 async function prAttSet() {
   clearInterval(ATT_TIMER); attStyles();
   prQ('pr-main').innerHTML = prHead('Attendance settings', prCan('config') ? 'Every rule of the employee attendance app. Only the Admin can change these.' : 'You can view these settings but not change them.') + '<div id="cf-att"><div class="pr-empty">Loading…</div></div>';
@@ -137,6 +137,8 @@ async function prAttCfg() {
     sec('&#128221;', 'Employee requests', 'What employees can ask for from the app, and the limits.',
       sw('allow_leave', 'Leave requests', 'Employees can ask for paid leave.') + sw('allow_regularise', 'Missed punch requests', 'Employees can ask to correct a day with a missed or wrong punch.') +
       sw('allow_permission', 'Permission requests', 'A few hours off during a working day.') + sw('allow_overtime', 'Overtime requests', 'Extra hours worked on a day.') +
+      sw('allow_muster', 'Supervisor site muster', 'A supervisor or admin linked to an employee record can mark the team present, half day or absent for a site, from the app. The Home screen then shows labour days and cost per site.') +
+      num('muster_days_back', 'Muster can be marked for', 'Today and this many days back.', 'days back', { max: 7 }) +
       num('leave_max_days', 'Longest leave request', 'Most days one leave request can cover.', 'days', { min: 1, max: 90 }) +
       num('leave_days_back', 'Leave can be asked for', 'How many days in the past a leave request may start.', 'days back', { max: 180 }) +
       num('regularise_days_back', 'Missed punch can be fixed for', 'How many days in the past a missed punch may be corrected.', 'days back', { min: 1, max: 90 }) +

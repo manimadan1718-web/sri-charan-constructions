@@ -554,6 +554,11 @@ const Purchases = {
   },
 };
 
+// ── Site cost sheet (Home) ─────────────────────────────────────────────────────
+const Overview = {
+  sites({ from, to }) { return apiFetch(`/overview/sites?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`); },
+};
+
 // ── Permissions (Admin) ────────────────────────────────────────────────────────
 const Permissions = {
   get() {

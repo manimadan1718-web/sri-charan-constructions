@@ -29,6 +29,8 @@ const DEFAULT_RULES = {
   leave_max_days: 31,       // longest single leave request
   regularise_days_back: 14, // a missed punch can be fixed for this many days back
   permission_max_hours: 8, overtime_max_hours: 12,
+  // Supervisor muster (marking the team from the app)
+  allow_muster: true, muster_days_back: 2,
   // Sign-in security
   max_login_fails: 5, lock_minutes: 15, session_days: 7, min_password_length: 6,
 };
@@ -47,6 +49,7 @@ const FIELDS = [
   ['allow_leave', 'flag', 0, 0, 'Leave requests'], ['allow_regularise', 'flag', 0, 0, 'Missed punch requests'], ['allow_permission', 'flag', 0, 0, 'Permission requests'], ['allow_overtime', 'flag', 0, 0, 'Overtime requests'],
   ['leave_days_back', 'int', 0, 180, 'Leave: days back'], ['leave_max_days', 'int', 1, 90, 'Leave: longest request'], ['regularise_days_back', 'int', 1, 90, 'Missed punch: days back'],
   ['permission_max_hours', 'num', 1, 12, 'Permission: most hours'], ['overtime_max_hours', 'num', 1, 16, 'Overtime: most hours'],
+  ['allow_muster', 'flag', 0, 0, 'Supervisor muster'], ['muster_days_back', 'int', 0, 7, 'Muster: days back'],
   ['max_login_fails', 'int', 3, 10, 'Wrong tries before lock'], ['lock_minutes', 'int', 1, 240, 'Lock minutes'], ['session_days', 'int', 1, 60, 'Stay signed in (days)'], ['min_password_length', 'int', 4, 20, 'Minimum password length'],
 ];
 

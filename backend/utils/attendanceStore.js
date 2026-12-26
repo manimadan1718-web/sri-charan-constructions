@@ -22,7 +22,8 @@ async function sitesWithLocation() {
   return data || [];
 }
 async function punchesBetween(empId, from, to) {
-  const { data, error } = await supabase.from('attendance_punches').select('*').eq('employee_id', empId).gte('att_date', from).lte('att_date', to).order('punched_at', { ascending: true }).limit(2000);
+  let q = supabase.from('attendance_punches').select('*'); if (empId !== '*') q = q.eq('employee_id', empId);      // '*' = everybody
+  const { data, error } = await q.gte('att_date', from).lte('att_date', to).order('punched_at', { ascending: true }).limit(empId === '*' ? 8000 : 2000);
   if (error) throw error;
   return data || [];
 }

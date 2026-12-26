@@ -115,7 +115,7 @@ router.get('/home', async (req, res) => {
     res.json({ success: true, employee: publicEmp(req.emp), today, server_time: new Date(now).toISOString(),
       punches: punches.map(p => ({ id: p.id, kind: p.kind, at: p.punched_at, site: p.site, distance_m: p.distance_m, offline: p.offline })),
       state: day.open ? 'in' : day.last ? 'done' : 'out', hours: day.hours, late: day.late, status: day.status,
-      rules: { selfie_required: rules.selfie_required, geofence_on: rules.geofence_on, device_lock: rules.device_lock, late_after: A.lateLimit(rules), offline_allowed: rules.offline_allowed, min_password_length: rules.min_password_length, allow: { leave: rules.allow_leave, regularise: rules.allow_regularise, permission: rules.allow_permission, overtime: rules.allow_overtime } },
+      rules: { selfie_required: rules.selfie_required, geofence_on: rules.geofence_on, device_lock: rules.device_lock, late_after: A.lateLimit(rules), offline_allowed: rules.offline_allowed, muster_days_back: rules.muster_days_back, allow_muster: rules.allow_muster, min_password_length: rules.min_password_length, allow: { leave: rules.allow_leave, regularise: rules.allow_regularise, permission: rules.allow_permission, overtime: rules.allow_overtime } },
       sites: sites.filter(s => s.lat !== null && s.lat !== undefined).map(s => ({ name: s.name, lat: Number(s.lat), lng: Number(s.lng), radius_m: Number(s.radius_m) || rules.radius_m })),
       team: !!scope });
   } catch (e) { fail(res, e, 'GET /me/home'); }
@@ -289,6 +289,77 @@ router.get('/team/today', async (req, res) => {
     const { count } = await supabase.from('attendance_requests').select('id', { count: 'exact', head: true }).eq('status', 'pending');
     res.json({ success: true, scope: s.all ? 'all' : req.emp.site, rows, counts: { total: rows.length, present: rows.filter(r => r.state !== 'none').length, none: rows.filter(r => r.state === 'none').length, late: rows.filter(r => r.late).length }, pending: count || 0 });
   } catch (e) { fail(res, e, 'GET /me/team/today'); }
+});
+/* ── Site muster: a linked supervisor / admin marks who worked on which site ── */
+const MUSTER = { P: 'Present', H: 'Half day', A: 'Absent' };
+async function musterGate(req, res) {
+  const s = await needTeam(req, res); if (!s) return null;
+  const rules = await A.loadRules(); if (!rules.allow_muster) { bad(res, 'The site muster is switched off.', 403); return null; }
+  const date = String(req.query.date || (req.body && req.body.date) || A.istParts(Date.now()).date), today = A.istParts(Date.now()).date;
+  if (!P.validDay(date)) { bad(res, 'Choose a valid date.'); return null; }
+  if (date > today) { bad(res, 'You cannot mark a day that has not come yet.'); return null; }
+  if (date < A.istParts(Date.now() - rules.muster_days_back * 86400000).date) { bad(res, `You can mark today and the last ${rules.muster_days_back} day(s) only.`); return null; }
+  return { s, rules, date };
+}
+router.get('/muster', async (req, res) => {
+  try {
+    const g = await musterGate(req, res); if (!g) return;
+    const { s, date } = g;
+    const [{ data: emps, error }, { data: att }, { data: must }, punches, sites] = await Promise.all([
+      supabase.from('payroll_employees').select('id, emp_code, name, designation, site, status, joined_on, left_on').eq('status', 'active').order('emp_code', { ascending: true }).limit(3000),
+      supabase.from('payroll_attendance').select('employee_id, status, ot_hours, marked_by_name').eq('att_date', date).limit(5000),
+      supabase.from('attendance_muster').select('employee_id, site, status, ot_hours').eq('att_date', date).limit(5000),
+      S.punchesBetween('*', date, date).catch(() => []), S.sitesWithLocation()]);
+    if (error) throw error;
+    const attBy = {}; (att || []).forEach(a => { attBy[a.employee_id] = a; });
+    const musBy = {}; (must || []).forEach(m => { musBy[m.employee_id] = m; });
+    const own = new Set((punches || []).map(p => p.employee_id));
+    const rows = (emps || []).filter(e => e.id !== req.emp.id && s.allows(e) && String(e.joined_on).slice(0, 10) <= date && (!e.left_on || String(e.left_on).slice(0, 10) >= date)).map(e => {
+      const a = attBy[e.id], m = musBy[e.id], mine = a && (String(a.marked_by_name || '').startsWith('Muster') || a.marked_by_name === S.SELF_MARK);
+      return { id: e.id, emp_code: e.emp_code, name: e.name, designation: e.designation || '', site: e.site || '', status: m ? m.status : (a && !mine ? a.status : null), ot_hours: m ? Number(m.ot_hours) || 0 : (a ? Number(a.ot_hours) || 0 : 0), muster_site: m ? m.site : '',
+        locked: !!a && !mine && !m ? 'Marked by the Admin' : own.has(e.id) ? 'Punched from own phone' : '' };
+    });
+    res.json({ success: true, date, scope: s.all ? 'all' : req.emp.site, sites: (sites || []).map(x => x.name).filter(Boolean).sort(), default_site: req.emp.site || '', employees: rows });
+  } catch (e) { fail(res, e, 'GET /me/muster'); }
+});
+router.post('/muster', async (req, res) => {
+  try {
+    const g = await musterGate(req, res); if (!g) return;
+    const { s, date } = g, b = req.body || {};
+    const site = P.clean(b.site, 100); if (!site) return bad(res, 'Choose the site.');
+    const sites = await S.sitesWithLocation(); if (!sites.some(x => String(x.name).toLowerCase() === site.toLowerCase())) return bad(res, 'Choose one of the sites in the list.');
+    const marks = Array.isArray(b.marks) ? b.marks.slice(0, 500) : []; if (!marks.length) return bad(res, 'Mark at least one person.');
+    if (await S.monthLocked(date.slice(0, 7))) return bad(res, `Attendance for ${P.monthName(date.slice(0, 7))} is locked. Ask the Admin.`, 409);
+    const ids = marks.map(m => String(m.employee_id || '')).filter(x => ID_RE.test(x));
+    const { data: emps, error } = await supabase.from('payroll_employees').select('id, emp_code, name, site, status, joined_on, left_on').in('id', ids).limit(600); if (error) throw error;
+    const empBy = {}; (emps || []).forEach(e => { empBy[e.id] = e; });
+    const [{ data: att }, { data: must }, punches] = await Promise.all([
+      supabase.from('payroll_attendance').select('employee_id, status, marked_by_name').eq('att_date', date).in('employee_id', ids).limit(1000),
+      supabase.from('attendance_muster').select('employee_id').eq('att_date', date).in('employee_id', ids).limit(1000), S.punchesBetween('*', date, date).catch(() => [])]);
+    const attBy = {}; (att || []).forEach(a => { attBy[a.employee_id] = a; }); const hasMust = new Set((must || []).map(m => m.employee_id)), own = new Set((punches || []).map(p => p.employee_id));
+    let photo = null; if (b.photo) photo = await savePunchPhoto(b.photo);
+    const actor = `Muster: ${s.user.name}`, done = [], skipped = [];
+    for (const m of marks) {
+      const e = empBy[String(m.employee_id)], st = m.status === '' || m.status === null ? '' : String(m.status);
+      if (!e || e.id === req.emp.id || e.status !== 'active' || !s.allows(e) || String(e.joined_on).slice(0, 10) > date || (e.left_on && String(e.left_on).slice(0, 10) < date)) { skipped.push({ name: e ? e.name : '?', why: 'Not in your team' }); continue; }
+      if (st !== '' && !MUSTER[st]) { skipped.push({ name: e.name, why: 'Unknown mark' }); continue; }
+      if (own.has(e.id)) { skipped.push({ name: e.name, why: 'Punched from own phone' }); continue; }
+      const a = attBy[e.id], mine = hasMust.has(e.id) || (a && (String(a.marked_by_name || '').startsWith('Muster') || a.marked_by_name === S.SELF_MARK));
+      if (a && !mine) { skipped.push({ name: e.name, why: 'Marked by the Admin' }); continue; }
+      if (st === '') {
+        await supabase.from('attendance_muster').delete().eq('employee_id', e.id).eq('att_date', date);
+        if (a && mine) await supabase.from('payroll_attendance').delete().eq('employee_id', e.id).eq('att_date', date);
+        done.push({ name: e.name, status: '' }); continue;
+      }
+      const ot = st === 'A' ? 0 : Math.max(0, Math.min(12, Number(m.ot_hours) || 0));
+      await S.setAttendance(e.id, date, { status: st, ot_hours: ot, note: `Muster at ${site}` }, actor);
+      const row = { employee_id: e.id, att_date: date, site, status: st, ot_hours: ot, marked_by: s.user.name, marked_by_id: String(s.user.id), photo_path: photo, updated_at: new Date().toISOString() };
+      const { error: e2 } = await supabase.from('attendance_muster').upsert(row, { onConflict: 'employee_id,att_date' }); if (e2) throw e2;
+      done.push({ name: e.name, status: st });
+    }
+    await logActivity(req, { category: 'payroll', action: 'muster', entityType: 'attendance', entityLabel: `${s.user.name} marked ${done.length} at ${site} for ${date}`, user: req.actor });
+    res.json({ success: true, saved: done.length, skipped });
+  } catch (e) { fail(res, e, 'POST /me/muster'); }
 });
 router.get('/team/requests', async (req, res) => {
   try {

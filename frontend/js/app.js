@@ -3897,6 +3897,7 @@ async function loadHome() {
     ren: can('renewals.view') ? Renewals.list({ status: 'active' }) : null,
     pay: can('payments.view') ? Payments.summary().then(r => r.data) : null,
     arc: can('archive.manage') ? Archive.list({}) : null,
+    cost: (can('summary.view') || can('payments.view') || can('payroll.view')) && from && to && from <= to ? Overview.sites({ from, to }).catch(() => null) : null,
   };
   const got = {};
   await Promise.all(Object.entries(jobs).map(async ([k, p]) => { if (p) { try { got[k] = await p; } catch { got[k] = null; } } }));
@@ -3925,6 +3926,16 @@ async function loadHome() {
       ? rows.map(x => `<tr><td data-label="Site"><strong>${esc(x.site)}</strong></td><td class="r" data-label="Records">${x.entries}</td><td class="r" data-label="Hours">${esc(String(x.hours))}</td><td class="r" data-label="Diesel (L)">${esc(Number(x.diesel).toFixed(1))}</td><td class="r" data-label="Loads">${x.loads}</td></tr>`).join('')
         + `<tr class="pl-total"><td data-label="">Grand total</td><td class="r" data-label="Records">${r.total_entries}</td><td class="r" data-label="Hours">${esc(String(r.total_hours))}</td><td class="r" data-label="Diesel (L)">${esc(Number(r.total_diesel).toFixed(1))}</td><td class="r" data-label="Loads">${r.total_loads}</td></tr>`
       : '<tr class="empty-row"><td colspan="5">No records in this period.</td></tr>';
+  }
+  const costCard = document.getElementById('hm-cost-card'), cs = got.cost;
+  costCard.hidden = !(cs && cs.sites && cs.sites.length);
+  if (!costCard.hidden) {
+    const inr0 = n => '₹' + Math.round(Number(n) || 0).toLocaleString('en-IN'), t = cs.totals, c = cs.can;
+    document.getElementById('hm-cost-sub').textContent = `${fmtDate(cs.from)}${cs.from === cs.to ? '' : ' – ' + fmtDate(cs.to)}. Labour is an estimate: days worked × each person's daily rate (monthly pay ÷ days in the month).`;
+    const cell = (show, v) => show ? v : '–';
+    const line = (name, x, cl) => `<tr${cl ? ` class="${cl}"` : ''}><td data-label="Site">${cl ? '' : '<strong>'}${esc(name)}${cl ? '' : '</strong>'}</td><td class="r" data-label="Material (t)">${cell(c.records, Number(x.tonnes).toFixed(1))}</td><td class="r" data-label="Payable">${cell(c.payments, inr0(x.payable))}</td><td class="r" data-label="Paid">${cell(c.payments, inr0(x.paid))}</td><td class="r" data-label="Balance">${cell(c.payments, inr0(x.balance))}</td><td class="r" data-label="Man-days">${cell(c.labour, String(x.man_days))}</td><td class="r" data-label="Labour (est.)">${cell(c.labour, inr0(x.labour_cost))}</td></tr>`;
+    document.getElementById('hm-cost').innerHTML = cs.sites.map(x => line(x.site, x)).join('') + line('Grand total', t, 'pl-total');
+    document.getElementById('hm-cost-note').textContent = cs.labour_note || 'Paid leave is not counted as site work. A day marked by the Admin without a site goes to the person\'s own site, or "(no site)".';
   }
   const acts = [['entry', 'Add a record', 'entry.add'], ['purchases', 'Add a purchase', 'purchases.add'], ['payments', 'Add payment lines', 'payments.add'], ['renewals', 'Add a renewal', 'renewals.add'], ['documents', 'Upload a document', 'documents.upload'], ['progress', 'See progress pictures', 'progress.view']].filter(a => can(a[2]) && canTab(a[0]));
   const canBackup = can('backup.download');

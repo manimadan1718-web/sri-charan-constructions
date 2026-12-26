@@ -67,3 +67,5 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .me-cal .d.tap { cursor: pointer; border-radius: 10px; -webkit-tap-highlight-color: transparent; } .me-cal .d.tap:active, .me-cal .d.tap:focus-visible { background: #FFF1E0; outline: none; }
 .me-map { color: #B45309; font-weight: 700; font-size: 13px; text-decoration: underline; white-space: nowrap; }
 .me-live { margin: 14px 0 0; text-align: center; } .me-live iframe { width: 100%; height: 190px; border: 0; border-radius: 14px; box-shadow: 0 1px 4px rgba(16,24,40,.12); display: block; } .me-live .me-map { display: inline-block; margin-top: 6px; }
+.me-must { display: flex; gap: 6px; } .me-must button { width: 46px; height: 44px; border-radius: 10px; border: 1px solid var(--line); background: #fff; font-weight: 700; font-size: 15px; color: #5B6678; } .me-must button.on.p { background: #1F7A4D; border-color: #1F7A4D; color: #fff; } .me-must button.on.h { background: #E8A23A; border-color: #E8A23A; color: #fff; } .me-must button.on.a { background: #D92D20; border-color: #D92D20; color: #fff; }
+.me-btn.sm { min-height: 38px; padding: 0 14px; }

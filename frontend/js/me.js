@@ -209,11 +209,11 @@
   function viewReqs() {
     const tm = S.team, al = (S.home && S.home.rules && S.home.rules.allow) || {}, t = (ic, label, k) => al[k] === false ? '' : `<button class="me-tile" type="button" data-k="${k}"><b>${ic}</b>${label}</button>`;
     shell('Requests', `<div class="me-grid">${t('&#127796;', 'Leave', 'leave')}${t('&#9998;', 'Missed punch', 'regularise')}${t('&#9201;', 'Permission', 'permission')}${t('&#9889;', 'Overtime', 'overtime')}${t('&#128196;', 'Pay slips', 'slips')}</div>
-      ${tm ? `<div class="me-card" style="margin-top:12px"><h3>Team${tm.scope === 'all' ? '' : ' &middot; ' + esc(tm.scope)}</h3><div class="me-row"><span>Today</span><button class="me-link" id="tt" type="button">${tm.counts.present} of ${tm.counts.total} punched in &rsaquo;</button></div><div class="me-row"><span>Waiting for approval</span><button class="me-link" id="ta" type="button">${tm.pending} &rsaquo;</button></div></div>` : ''}
+      ${tm ? `<div class="me-card" style="margin-top:12px"><h3>Team${tm.scope === 'all' ? '' : ' &middot; ' + esc(tm.scope)}</h3><div class="me-row"><span>Today</span><button class="me-link" id="tt" type="button">${tm.counts.present} of ${tm.counts.total} punched in &rsaquo;</button></div><div class="me-row"><span>Waiting for approval</span><button class="me-link" id="ta" type="button">${tm.pending} &rsaquo;</button></div>${S.home && S.home.rules.allow_muster !== false ? '<div class="me-row"><span>Site muster<small>Mark who worked today</small></span><button class="me-link" id="tm" type="button">Open &rsaquo;</button></div>' : ''}</div>` : ''}
       <div class="me-card" style="margin-top:12px"><h3>My requests</h3>${S.reqs.length ? S.reqs.map(r => `<div class="me-row"><div>${KIND[r.kind]} &middot; ${dmy(r.date_from)}${r.date_to !== r.date_from ? ' to ' + dmy(r.date_to) : ''}${r.hours ? ' &middot; ' + r.hours + ' h' : ''}<small>${esc(r.reason)}${r.decision_note ? ' &middot; ' + esc(r.decision_note) : ''}</small></div><div style="text-align:right"><span class="me-st ${r.status}">${r.status}</span>${r.status === 'pending' ? `<br><button class="me-link" data-c="${r.id}" type="button">Withdraw</button>` : ''}</div></div>`).join('') : '<div class="me-empty">No requests yet.</div>'}</div>`);
     root.querySelectorAll('[data-k]').forEach(b => { b.onclick = () => (b.dataset.k === 'slips' ? slipsDialog() : reqForm(b.dataset.k)); });
     root.querySelectorAll('[data-c]').forEach(b => { b.onclick = async () => { try { await api('POST', `/requests/${b.dataset.c}/cancel`); toast('Request withdrawn.'); loadTab(); } catch (e) { if (!e.signedOut) toast(e.message, true); } }; });
-    const tt = $('tt'), ta = $('ta'); if (tt) tt.onclick = teamToday; if (ta) ta.onclick = teamReqs;
+    const tt = $('tt'), ta = $('ta'), tmu = $('tm'); if (tt) tt.onclick = teamToday; if (ta) ta.onclick = teamReqs; if (tmu) tmu.onclick = () => musterOpen();
   }
   function reqForm(kind) {
     const td = todayIST(), f = (id, label, input) => `<div class="me-field"><label for="${id}">${label}</label>${input}</div>`;
@@ -225,6 +225,35 @@
       const v = id => { const e = d.el.querySelector('#' + id); return e ? e.value : undefined; }, b = d.el.querySelector('#rq-ok'), er = d.el.querySelector('#rq-err'); er.textContent = ''; b.disabled = true;
       try { await api('POST', '/requests', { kind, date_from: v('rq-from'), date_to: v('rq-to') || v('rq-from'), hours: v('rq-h'), in_time: v('rq-in'), out_time: v('rq-out'), reason: v('rq-why') }); d.close(); toast('Request sent.'); loadTab(); }
       catch (e) { if (!e.signedOut) { er.textContent = e.message; b.disabled = false; } }
+    };
+  }
+  /* Site muster: a linked supervisor marks who worked on which site */
+  async function musterOpen(date) {
+    let r; try { r = await api('GET', `/muster${date ? '?date=' + encodeURIComponent(date) : ''}`); } catch (e) { if (!e.signedOut) toast(e.message, true); return; }
+    const back = (S.home && S.home.rules.muster_days_back) || 0, today = r.today || (S.home && S.home.today) || r.date, days = [];
+    for (let i = 0; i <= back; i++) { const t = new Date(new Date(today + 'T00:00:00Z').getTime() - i * 86400000).toISOString().slice(0, 10); days.push(t); }
+    const marks = {}; r.employees.forEach(e => { marks[e.id] = { status: e.status || '', ot: e.ot_hours || 0 }; }); let photo = null;
+    const siteOpts = r.sites.map(s => `<option ${s === (r.default_site || '') ? 'selected' : ''}>${esc(s)}</option>`).join('');
+    const rowHtml = e => e.locked ? `<div class="me-row" data-e="${e.id}"><div>${esc(e.name)}<small>${esc(e.emp_code)}${e.designation ? ' &middot; ' + esc(e.designation) : ''}</small></div><span class="me-st pending" style="white-space:normal">${esc(e.locked)}</span></div>`
+      : `<div class="me-row" data-e="${e.id}" style="align-items:flex-start;flex-wrap:wrap"><div style="min-width:0;flex:1 1 140px">${esc(e.name)}<small>${esc(e.emp_code)}${e.designation ? ' &middot; ' + esc(e.designation) : ''}${e.muster_site ? ' &middot; ' + esc(e.muster_site) : ''}</small></div><div class="me-must"><button type="button" data-s="P" class="${e.status === 'P' ? 'on p' : ''}">P</button><button type="button" data-s="H" class="${e.status === 'H' ? 'on h' : ''}">H</button><button type="button" data-s="A" class="${e.status === 'A' ? 'on a' : ''}">A</button></div></div>`;
+    const d = dialog(`<h2>Site muster</h2>
+      <div class="me-field"><label for="mu-d">Day</label><select id="mu-d">${days.map(x => `<option value="${x}" ${x === r.date ? 'selected' : ''}>${dmy(x)}${x === today ? ' (today)' : ''}</option>`).join('')}</select></div>
+      <div class="me-field"><label for="mu-s">Site worked at</label><select id="mu-s">${siteOpts}</select></div>
+      <div class="me-acts" style="margin:0 0 6px"><button type="button" class="me-btn sm" id="mu-all">All present</button><button type="button" class="me-btn sm" id="mu-clr">Clear</button></div>
+      <div id="mu-list">${r.employees.map(rowHtml).join('') || '<div class="me-empty">Nobody in your team to mark.</div>'}</div>
+      <div class="me-err" id="mu-err" role="alert"></div>
+      <div class="me-acts"><button type="button" class="me-btn" id="mu-ph">Add muster photo</button><button type="button" class="me-btn pri" id="mu-save">Save muster</button></div><p class="me-hint" id="mu-cnt"></p>`);
+    const cnt = () => { const v = Object.values(marks); $('mu-cnt').textContent = `${v.filter(x => x.status === 'P').length} present, ${v.filter(x => x.status === 'H').length} half day, ${v.filter(x => x.status === 'A').length} absent.`; };
+    const paint = id => { const row = d.el.querySelector(`[data-e="${id}"]`); if (!row) return; row.querySelectorAll('.me-must button').forEach(b => { b.className = marks[id].status === b.dataset.s ? 'on ' + b.dataset.s.toLowerCase() : ''; }); };
+    cnt(); $('mu-d').onchange = () => { d.close(); musterOpen($('mu-d').value); };
+    d.el.querySelectorAll('.me-must button').forEach(b => { b.onclick = () => { const id = b.closest('[data-e]').dataset.e; marks[id].status = marks[id].status === b.dataset.s ? '' : b.dataset.s; paint(id); cnt(); }; });
+    $('mu-all').onclick = () => { r.employees.filter(e => !e.locked).forEach(e => { marks[e.id].status = 'P'; paint(e.id); }); cnt(); };
+    $('mu-clr').onclick = () => { r.employees.filter(e => !e.locked).forEach(e => { marks[e.id].status = ''; paint(e.id); }); cnt(); };
+    $('mu-ph').onclick = () => { const f = document.createElement('input'); f.type = 'file'; f.accept = 'image/*'; f.setAttribute('capture', 'environment'); f.style.display = 'none'; document.body.appendChild(f); f.onchange = async () => { const file = f.files && f.files[0]; f.remove(); if (!file) return; try { photo = await shrink(file); $('mu-ph').textContent = 'Photo added (change)'; } catch (e) { toast(e.message, true); } }; f.click(); };
+    $('mu-save').onclick = async () => {
+      const b = $('mu-save'), er = $('mu-err'); er.textContent = ''; if (!$('mu-s').value) { er.textContent = 'Choose the site.'; return; }
+      const list = r.employees.filter(e => !e.locked).map(e => ({ employee_id: e.id, status: marks[e.id].status, ot_hours: marks[e.id].ot })); b.disabled = true; b.textContent = 'Saving...';
+      try { const x = await api('POST', '/muster', { date: $('mu-d').value, site: $('mu-s').value, marks: list, photo: photo || undefined }); d.close(); toast(`Muster saved for ${x.saved} ${x.saved === 1 ? 'person' : 'people'}${x.skipped.length ? `. ${x.skipped.length} skipped (${x.skipped.map(s => s.name).join(', ')}).` : '.'}`); } catch (e) { if (!e.signedOut) { er.textContent = e.message; b.disabled = false; b.textContent = 'Save muster'; } }
     };
   }
   function slipsDialog() {

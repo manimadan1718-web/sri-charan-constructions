@@ -27,7 +27,7 @@ const S = require('../utils/attendanceStore');
 
 const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });
 const SETUP = 'Attendance needs a one-time database update. Run run-in-supabase-23-attendance.sql in Supabase > SQL Editor.';
-const isSetup = e => !!e && /(attendance_|pw_hash|must_change_pw|payroll_employees)/i.test(String(e.message || '')) && (/(schema cache|does not exist|relation|column)/i.test(String(e.message || '')) || ['PGRST200', 'PGRST204', 'PGRST205', '42P01', '42703'].includes(e.code));
+const isSetup = e => !!e && !/(violates|null value|duplicate key)/i.test(String(e.message || '')) && /(attendance_|pw_hash|must_change_pw|payroll_employees)/i.test(String(e.message || '')) && (/(schema cache|does not exist|relation|column)/i.test(String(e.message || '')) || ['PGRST200', 'PGRST204', 'PGRST205', '42P01', '42703'].includes(e.code));
 const fail = (res, e, where) => (e && e.user ? bad(res, e.message) : isSetup(e) ? res.status(503).json({ error: SETUP, setup_required: true }) : serverError(res, e, where));
 const pwTag = emp => (emp.pw_hash ? emp.pw_hash.slice(-8) : 'init');
 const ID_RE = /^[0-9a-zA-Z-]{1,64}$/;
@@ -164,7 +164,7 @@ router.post('/punch', async (req, res) => {
     let photo = null;
     if (rules.selfie_required && !b.photo) return bad(res, 'Please take a selfie to punch.');
     if (b.photo) photo = await savePunchPhoto(b.photo);
-    const row = { employee_id: emp.id, att_date: date, kind, punched_at: new Date(when).toISOString(), site, lat: hasLoc ? lat : null, lng: hasLoc ? lng : null, accuracy_m: Number.isFinite(Number(b.accuracy)) ? Math.round(Number(b.accuracy)) : null, distance_m: dist, photo_path: photo, device_id: device, offline, client_id: clientId, note: flagNote || null };
+    const row = { employee_id: emp.id, att_date: date, kind, punched_at: new Date(when).toISOString(), site, lat: hasLoc ? lat : null, lng: hasLoc ? lng : null, accuracy_m: Number.isFinite(Number(b.accuracy)) ? Math.round(Number(b.accuracy)) : null, distance_m: dist, photo_path: photo, device_id: device, offline, client_id: clientId, note: flagNote || '' };
     const { error } = await supabase.from('attendance_punches').insert(row);
     if (error) { if (error.code === '23505') return res.json({ success: true, duplicate: true }); throw error; }
     const sync = await S.syncDay(emp, date, rules);

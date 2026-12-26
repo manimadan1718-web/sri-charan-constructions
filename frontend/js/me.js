@@ -156,7 +156,7 @@
         b.textContent = 'Sending...';
         try { const r = await api('POST', '/punch', body); d.close(); toast(`Punched ${word} at ${hm(r.at)}${r.site ? ' (' + r.site + ')' : ''}.`); loadTab(); }
         catch (e) {
-          if (e.offline) { const q = queue(); q.push({ ...body, client_time: new Date().toISOString() }); saveQ(q); d.close(); toast('No network. Punch saved on this phone and will be sent later.'); loadTab(true); }
+          if (e.offline && h.rules.offline_allowed !== false) { const q = queue(); q.push({ ...body, client_time: new Date().toISOString() }); saveQ(q); d.close(); toast('No network. Punch saved on this phone and will be sent later.'); loadTab(true); }
           else if (!e.signedOut) { er.textContent = e.message; b.disabled = false; b.textContent = `Confirm punch ${word}`; }
         }
       };
@@ -207,7 +207,7 @@
     await Promise.all(jobs);
   }
   function viewReqs() {
-    const tm = S.team, t = (ic, label, k) => `<button class="me-tile" type="button" data-k="${k}"><b>${ic}</b>${label}</button>`;
+    const tm = S.team, al = (S.home && S.home.rules && S.home.rules.allow) || {}, t = (ic, label, k) => al[k] === false ? '' : `<button class="me-tile" type="button" data-k="${k}"><b>${ic}</b>${label}</button>`;
     shell('Requests', `<div class="me-grid">${t('&#127796;', 'Leave', 'leave')}${t('&#9998;', 'Missed punch', 'regularise')}${t('&#9201;', 'Permission', 'permission')}${t('&#9889;', 'Overtime', 'overtime')}${t('&#128196;', 'Pay slips', 'slips')}</div>
       ${tm ? `<div class="me-card" style="margin-top:12px"><h3>Team${tm.scope === 'all' ? '' : ' &middot; ' + esc(tm.scope)}</h3><div class="me-row"><span>Today</span><button class="me-link" id="tt" type="button">${tm.counts.present} of ${tm.counts.total} punched in &rsaquo;</button></div><div class="me-row"><span>Waiting for approval</span><button class="me-link" id="ta" type="button">${tm.pending} &rsaquo;</button></div></div>` : ''}
       <div class="me-card" style="margin-top:12px"><h3>My requests</h3>${S.reqs.length ? S.reqs.map(r => `<div class="me-row"><div>${KIND[r.kind]} &middot; ${dmy(r.date_from)}${r.date_to !== r.date_from ? ' to ' + dmy(r.date_to) : ''}${r.hours ? ' &middot; ' + r.hours + ' h' : ''}<small>${esc(r.reason)}${r.decision_note ? ' &middot; ' + esc(r.decision_note) : ''}</small></div><div style="text-align:right"><span class="me-st ${r.status}">${r.status}</span>${r.status === 'pending' ? `<br><button class="me-link" data-c="${r.id}" type="button">Withdraw</button>` : ''}</div></div>`).join('') : '<div class="me-empty">No requests yet.</div>'}</div>`);

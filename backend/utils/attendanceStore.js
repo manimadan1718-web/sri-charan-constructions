@@ -38,7 +38,8 @@ async function syncDay(emp, date, rules) {
   const { data: have, error } = await supabase.from('payroll_attendance').select('status, marked_by_name, ot_hours').eq('employee_id', emp.id).eq('att_date', date).maybeSingle();
   if (error) throw error;
   if (have && have.marked_by_name !== SELF_MARK) return { synced: false, manual: true, result: r };
-  await setAttendance(emp.id, date, { status: r.status, ot_hours: have ? have.ot_hours : 0, note: `${r.hours.toFixed(1)} h` + (r.late ? ', late' : '') }, SELF_MARK);
+  const autoOt = rules.auto_overtime && r.hours > rules.overtime_after_hours ? Math.floor((r.hours - rules.overtime_after_hours) * 2) / 2 : 0;
+  await setAttendance(emp.id, date, { status: r.status, ot_hours: autoOt || (have ? have.ot_hours : 0), note: `${r.hours.toFixed(1)} h` + (r.late ? ', late' : '') }, SELF_MARK);
   return { synced: true, result: r };
 }
 
@@ -90,4 +91,33 @@ async function decideRequest(id, approve, note, actor, scope) {
   if (e3) throw e3;
   return { request: r, employee: emp, effect };
 }
-module.exports = { userErr, SELF_MARK, monthLocked, payrollConfig, sitesWithLocation, punchesBetween, syncDay, applyRequest, decideRequest, eachDay, setAttendance };
+/** The Admin cancels an approved request so the employee can apply again. The marks it made are taken back. */
+async function revokeRequest(id, note, actor, scope) {
+  const { data: r, error } = await supabase.from('attendance_requests').select('*').eq('id', id).maybeSingle();
+  if (error) throw error;
+  if (!r) throw userErr('Request not found.');
+  if (r.status !== 'approved') throw userErr('Only an approved request can be cancelled.');
+  const { data: emp, error: e2 } = await supabase.from('payroll_employees').select('*').eq('id', r.employee_id).maybeSingle();
+  if (e2) throw e2;
+  if (scope && !scope(emp)) throw userErr('This request is not for your site.');
+  const from = String(r.date_from).slice(0, 10), to = String(r.date_to).slice(0, 10);
+  for (const m of [...new Set(eachDay(from, to).map(d => d.slice(0, 7)))]) if (await monthLocked(m)) throw userErr(`Attendance for ${P.monthName(m)} is locked. Unlock the month first.`);
+  let effect = 'Cancelled.';
+  if (r.kind === 'leave') {
+    const { error: e } = await supabase.from('payroll_attendance').delete().eq('employee_id', emp.id).eq('status', 'L').eq('note', 'Leave (approved)').gte('att_date', from).lte('att_date', to);
+    if (e) throw e; effect = 'The leave days were cleared.';
+  } else if (r.kind === 'overtime') {
+    const { error: e } = await supabase.from('payroll_attendance').update({ ot_hours: 0 }).eq('employee_id', emp.id).eq('att_date', from);
+    if (e) throw e; effect = 'The overtime hours were taken off.';
+  } else if (r.kind === 'regularise') {
+    const { error: e } = await supabase.from('attendance_punches').delete().eq('employee_id', emp.id).eq('att_date', from).like('note', 'Regularised%');
+    if (e) throw e;
+    const { data: row } = await supabase.from('payroll_attendance').select('note').eq('employee_id', emp.id).eq('att_date', from).maybeSingle();
+    if (row && String(row.note || '').includes('(regularised)')) { const { error: e4 } = await supabase.from('payroll_attendance').delete().eq('employee_id', emp.id).eq('att_date', from); if (e4) throw e4; }
+    const sync = await syncDay(emp, from, await A.loadRules()); effect = sync.synced ? 'The added punches were removed and the day was worked out again.' : 'The added punches were removed.';
+  }
+  const { error: e3 } = await supabase.from('attendance_requests').update({ status: 'cancelled', decided_by: actor, decided_at: new Date().toISOString(), decision_note: P.clean('Approval cancelled by Admin. ' + (note || ''), 200) }).eq('id', id);
+  if (e3) throw e3;
+  return { request: r, employee: emp, effect };
+}
+module.exports = { revokeRequest, userErr, SELF_MARK, monthLocked, payrollConfig, sitesWithLocation, punchesBetween, syncDay, applyRequest, decideRequest, eachDay, setAttendance };

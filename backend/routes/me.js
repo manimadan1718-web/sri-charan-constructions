@@ -31,7 +31,6 @@ const isSetup = e => !!e && /(attendance_|pw_hash|must_change_pw|payroll_employe
 const fail = (res, e, where) => (e && e.user ? bad(res, e.message) : isSetup(e) ? res.status(503).json({ error: SETUP, setup_required: true }) : serverError(res, e, where));
 const pwTag = emp => (emp.pw_hash ? emp.pw_hash.slice(-8) : 'init');
 const ID_RE = /^[0-9a-zA-Z-]{1,64}$/;
-const MAX_FAILS = 5, LOCK_MIN = 15;
 
 const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 40, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many sign-in attempts. Please try again in a few minutes.' } });
 
@@ -44,20 +43,20 @@ router.post('/login', loginLimiter, async (req, res) => {
     const wrong = () => bad(res, 'Employee ID or password is not correct.', 401);
     if (!emp || emp.status !== 'active') return wrong();
     if (emp.locked_until && new Date(emp.locked_until) > new Date()) return bad(res, `Too many wrong tries. Try again after ${Math.ceil((new Date(emp.locked_until) - Date.now()) / 60000)} minute(s), or ask the Admin to reset your password.`, 429);
-    const phone = A.DAYS_PHONE(emp.phone);
+    const phone = A.DAYS_PHONE(emp.phone), rules = await A.loadRules();
     let ok = false;
     if (emp.pw_hash) ok = await bcrypt.compare(password, emp.pw_hash);
     else { if (!phone) return bad(res, 'No phone number is saved for you. Ask the Admin to add it.', 403); ok = A.DAYS_PHONE(password) === phone && password.replace(/\D/g, '').length >= 10; }
     if (!ok) {
       const fails = (emp.login_fails || 0) + 1, patch = { login_fails: fails };
-      if (fails >= MAX_FAILS) { patch.locked_until = new Date(Date.now() + LOCK_MIN * 60000).toISOString(); patch.login_fails = 0; }
+      if (fails >= rules.max_login_fails) { patch.locked_until = new Date(Date.now() + rules.lock_minutes * 60000).toISOString(); patch.login_fails = 0; }
       await supabase.from('payroll_employees').update(patch).eq('id', emp.id);
       await logActivity(req, { category: 'auth', action: 'login_failed', entityLabel: `Employee sign-in failed (${code})`, user: { id: emp.id, name: emp.name, role: 'employee' } });
       return wrong();
     }
     await supabase.from('payroll_employees').update({ login_fails: 0, locked_until: null, last_login_at: new Date().toISOString() }).eq('id', emp.id);
     await logActivity(req, { category: 'auth', action: 'login', entityLabel: 'Employee signed in', user: { id: emp.id, name: emp.name, role: 'employee' } });
-    const token = jwt.sign({ eid: emp.id, kind: 'emp', pv: pwTag(emp) }, JWT_SECRET, { algorithm: 'HS256', expiresIn: '7d' });
+    const token = jwt.sign({ eid: emp.id, kind: 'emp', pv: pwTag(emp) }, JWT_SECRET, { algorithm: 'HS256', expiresIn: `${rules.session_days}d` });
     res.json({ success: true, token, must_change_password: emp.must_change_pw !== false, employee: { id: emp.id, emp_code: emp.emp_code, name: emp.name } });
   } catch (e) { fail(res, e, 'POST /me/login'); }
 });
@@ -86,14 +85,14 @@ router.post('/change-password', async (req, res) => {
     const emp = req.emp, phone = A.DAYS_PHONE(emp.phone);
     const okCur = emp.pw_hash ? await bcrypt.compare(cur, emp.pw_hash) : A.DAYS_PHONE(cur) === phone;
     if (!okCur) return bad(res, 'Your current password is not correct.');
-    if (next.length < 6 || next.length > 40) return bad(res, 'The new password must be 6 to 40 characters.');
+    const minPw = (await A.loadRules()).min_password_length; if (next.length < minPw || next.length > 40) return bad(res, `The new password must be ${minPw} to 40 characters.`);
     if (/\s/.test(next)) return bad(res, 'The password cannot contain spaces.');
     if (A.DAYS_PHONE(next) === phone || next === emp.emp_code) return bad(res, 'Choose a password that is not your phone number or Employee ID.');
     const hash = await bcrypt.hash(next, 10);
     const { error } = await supabase.from('payroll_employees').update({ pw_hash: hash, must_change_pw: false, login_fails: 0 }).eq('id', emp.id);
     if (error) throw error;
     await logActivity(req, { category: 'auth', action: 'password_changed', entityLabel: 'Employee changed password', user: req.actor });
-    const token = jwt.sign({ eid: emp.id, kind: 'emp', pv: hash.slice(-8) }, JWT_SECRET, { algorithm: 'HS256', expiresIn: '7d' });
+    const token = jwt.sign({ eid: emp.id, kind: 'emp', pv: hash.slice(-8) }, JWT_SECRET, { algorithm: 'HS256', expiresIn: `${(await A.loadRules()).session_days}d` });
     res.json({ success: true, token });
   } catch (e) { fail(res, e, 'POST /me/change-password'); }
 });
@@ -116,7 +115,7 @@ router.get('/home', async (req, res) => {
     res.json({ success: true, employee: publicEmp(req.emp), today, server_time: new Date(now).toISOString(),
       punches: punches.map(p => ({ id: p.id, kind: p.kind, at: p.punched_at, site: p.site, distance_m: p.distance_m, offline: p.offline })),
       state: day.open ? 'in' : day.last ? 'done' : 'out', hours: day.hours, late: day.late, status: day.status,
-      rules: { selfie_required: rules.selfie_required, geofence_on: rules.geofence_on, device_lock: rules.device_lock, late_after: rules.late_after },
+      rules: { selfie_required: rules.selfie_required, geofence_on: rules.geofence_on, device_lock: rules.device_lock, late_after: A.lateLimit(rules), offline_allowed: rules.offline_allowed, min_password_length: rules.min_password_length, allow: { leave: rules.allow_leave, regularise: rules.allow_regularise, permission: rules.allow_permission, overtime: rules.allow_overtime } },
       sites: sites.filter(s => s.lat !== null && s.lat !== undefined).map(s => ({ name: s.name, lat: Number(s.lat), lng: Number(s.lng), radius_m: Number(s.radius_m) || rules.radius_m })),
       team: !!scope });
   } catch (e) { fail(res, e, 'GET /me/home'); }
@@ -143,27 +142,29 @@ router.post('/punch', async (req, res) => {
     if (clientId) { const { data: dup } = await supabase.from('attendance_punches').select('id, kind, punched_at').eq('client_id', clientId).maybeSingle(); if (dup) return res.json({ success: true, duplicate: true, kind: dup.kind, at: dup.punched_at }); }
     // when: the phone's clock is trusted only for a punch that was waiting for the network (and never in the future or older than 36 hours)
     let when = Date.now(), offline = false;
-    if (b.client_time) { const t = Date.parse(b.client_time); if (Number.isFinite(t) && t < Date.now() - 120000 && t > Date.now() - 36 * 3600000) { when = t; offline = true; } }
+    if (b.client_time) { const t = Date.parse(b.client_time); if (rules.offline_allowed && Number.isFinite(t) && t < Date.now() - 120000 && t > Date.now() - rules.offline_max_hours * 3600000) { when = t; offline = true; } }
     const date = A.istParts(when).date;
     if (rules.device_lock) {
       if (emp.device_id && emp.device_id !== device) return bad(res, 'This is not your registered phone. Ask the Admin to allow your new phone.', 403);
       if (!emp.device_id) { const { error } = await supabase.from('payroll_employees').update({ device_id: device }).eq('id', emp.id); if (error) throw error; }
     }
     const lat = Number(b.lat), lng = Number(b.lng), hasLoc = Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && b.lat !== null && b.lat !== '';
-    let site = '', dist = null;
+    let site = '', dist = null, flagNote = '';
+    const acc = Number(b.accuracy); if (hasLoc && rules.max_accuracy_m > 0 && Number.isFinite(acc) && acc > rules.max_accuracy_m) return bad(res, `Your location is not accurate enough (about ${Math.round(acc)} m). Move to open sky, wait a few seconds and try again.`);
     const sites = await S.sitesWithLocation(), near = hasLoc ? A.nearestSite(sites, lat, lng, rules) : null;
     if (rules.geofence_on) {
       if (!hasLoc) return bad(res, 'Your location is needed to punch. Turn on location for this website and try again.');
-      if (near) { if (near.distance > near.allow) return bad(res, `You are ${near.distance} m from ${near.name}. You can punch only within ${near.allow} m of a site.`, 403); site = near.name; dist = near.distance; }
+      if (near) { if (near.distance > near.allow) { if (rules.outside_action !== 'flag') return bad(res, `You are ${near.distance} m from ${near.name}. You can punch only within ${near.allow} m of a site.`, 403); flagNote = `Outside site: ${near.distance} m from ${near.name}`; } site = near.name; dist = near.distance; }
     } else if (near) { site = near.name; dist = near.distance; }
     if (!site) site = emp.site || '';
     const existing = await S.punchesBetween(emp.id, date, date), day = A.dayResult(existing, rules);
     if (kind === 'in' && day.first) return bad(res, 'You have already punched in today.', 409);
     if (kind === 'out' && !day.first) return bad(res, 'Punch in first.', 409);
+    if (kind === 'out' && rules.min_minutes_before_out > 0 && when - new Date(day.first.punched_at).getTime() < rules.min_minutes_before_out * 60000) return bad(res, `Wait at least ${rules.min_minutes_before_out} minute(s) after punching in before you punch out.`, 409);
     let photo = null;
     if (rules.selfie_required && !b.photo) return bad(res, 'Please take a selfie to punch.');
     if (b.photo) photo = await savePunchPhoto(b.photo);
-    const row = { employee_id: emp.id, att_date: date, kind, punched_at: new Date(when).toISOString(), site, lat: hasLoc ? lat : null, lng: hasLoc ? lng : null, accuracy_m: Number.isFinite(Number(b.accuracy)) ? Math.round(Number(b.accuracy)) : null, distance_m: dist, photo_path: photo, device_id: device, offline, client_id: clientId };
+    const row = { employee_id: emp.id, att_date: date, kind, punched_at: new Date(when).toISOString(), site, lat: hasLoc ? lat : null, lng: hasLoc ? lng : null, accuracy_m: Number.isFinite(Number(b.accuracy)) ? Math.round(Number(b.accuracy)) : null, distance_m: dist, photo_path: photo, device_id: device, offline, client_id: clientId, note: flagNote || null };
     const { error } = await supabase.from('attendance_punches').insert(row);
     if (error) { if (error.code === '23505') return res.json({ success: true, duplicate: true }); throw error; }
     const sync = await S.syncDay(emp, date, rules);
@@ -215,21 +216,26 @@ router.post('/requests', async (req, res) => {
     if (!P.validDay(date_from) || !P.validDay(date_to)) return bad(res, 'Choose a valid date.');
     if (date_to < date_from) return bad(res, 'The last date cannot be before the first date.');
     const reason = P.clean(b.reason, 200); if (reason.length < 3) return bad(res, 'Write a short reason.');
+    const rules = await A.loadRules(); if (!rules['allow_' + kind]) return bad(res, 'This kind of request is switched off. Please speak to the Admin.', 403);
     const row = { employee_id: req.emp.id, kind, date_from, date_to, reason, status: 'pending' };
     const ago = n => A.istParts(Date.now() - n * 86400000).date;
-    if (kind === 'leave') { if ((new Date(date_to) - new Date(date_from)) / 86400000 > 30) return bad(res, 'A leave request can cover up to 31 days.'); if (date_from < ago(30)) return bad(res, 'Leave can be asked for dates from the last 30 days onward.'); }
+    if (kind === 'leave') { if ((new Date(date_to) - new Date(date_from)) / 86400000 + 1 > rules.leave_max_days) return bad(res, `A leave request can cover up to ${rules.leave_max_days} days.`); if (date_from < ago(rules.leave_days_back)) return bad(res, `Leave can be asked for dates from the last ${rules.leave_days_back} days onward.`); }
     else row.date_to = date_from;
     if (kind === 'regularise') {
-      if (date_from > today) return bad(res, 'You can only fix a day that has passed.'); if (date_from < ago(14)) return bad(res, 'You can fix a missed punch from the last 14 days only.');
+      if (date_from > today) return bad(res, 'You can only fix a day that has passed.'); if (date_from < ago(rules.regularise_days_back)) return bad(res, `You can fix a missed punch from the last ${rules.regularise_days_back} days only.`);
       const t = v => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(v || '')); if (!t(b.in_time) || !t(b.out_time)) return bad(res, 'Enter the in time and out time (for example 08:00 and 17:30).');
       if (b.out_time <= b.in_time) return bad(res, 'The out time must be after the in time.');
       if (date_from === today && b.out_time > A.istParts(Date.now()).time) return bad(res, 'The out time cannot be later than the time now.');
       row.in_time = b.in_time; row.out_time = b.out_time;
     }
     if (kind === 'permission' || kind === 'overtime') {
-      const h = Number(b.hours); const max = kind === 'overtime' ? 12 : 8; if (!Number.isFinite(h) || h < 0.5 || h > max) return bad(res, `Hours must be from 0.5 to ${max}.`);
-      row.hours = h; if (date_from < ago(14)) return bad(res, 'Choose a date from the last 14 days or later.');
+      const h = Number(b.hours); const max = kind === 'overtime' ? rules.overtime_max_hours : rules.permission_max_hours; if (!Number.isFinite(h) || h < 0.5 || h > max) return bad(res, `Hours must be from 0.5 to ${max}.`);
+      row.hours = h; if (date_from < ago(rules.regularise_days_back)) return bad(res, `Choose a date from the last ${rules.regularise_days_back} days or later.`);
     }
+    // one live request per kind and day: a waiting or approved one must be withdrawn / cancelled by the Admin first
+    const { data: open, error: eo } = await supabase.from('attendance_requests').select('id, status, date_from, date_to').eq('employee_id', req.emp.id).eq('kind', kind).in('status', ['pending', 'approved']).lte('date_from', row.date_to).gte('date_to', row.date_from).limit(1);
+    if (eo) throw eo;
+    if (open && open.length) return bad(res, open[0].status === 'approved' ? 'This request for that day is already approved. Ask the Admin to cancel the approval if you need to apply again.' : 'You already have a waiting request for that day. Withdraw it first if you want to send a new one.', 409);
     const { data, error } = await supabase.from('attendance_requests').insert(row).select().single();
     if (error) throw error;
     await logActivity(req, { category: 'payroll', action: 'request_sent', entityType: 'attendance', entityLabel: `${req.emp.emp_code} asked for ${kind} (${row.date_from})`, user: req.actor });

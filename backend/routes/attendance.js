@@ -109,6 +109,24 @@ router.post('/requests/:id/decide', requirePerm('payroll.attendance'), async (re
   } catch (e) { fail(res, e, 'POST /attendance/requests/decide'); }
 });
 
+router.post('/requests/:id/revoke', requirePerm('payroll.attendance'), async (req, res) => {
+  try {
+    if (!ID_RE.test(req.params.id)) return bad(res, 'Request not found.', 404);
+    const note = String((req.body && req.body.note) || '').trim(); if (note.length < 3) return bad(res, 'Write a short reason for cancelling.');
+    const r = await S.revokeRequest(req.params.id, note, req.user.name);
+    await logActivity(req, { category: 'payroll', action: 'request_cancelled', entityType: 'payroll', entityLabel: `${r.employee.emp_code} ${r.request.kind} ${String(r.request.date_from).slice(0, 10)} approval cancelled` });
+    res.json({ success: true, effect: r.effect });
+  } catch (e) { fail(res, e, 'POST /attendance/requests/revoke'); }
+});
+/* One employee's punches on a day, with places (for the map). */
+router.get('/day', requirePerm('payroll.view'), async (req, res) => {
+  try {
+    const date = String(req.query.date || ''), id = String(req.query.employee_id || ''); if (!P.validDay(date) || !ID_RE.test(id)) return bad(res, 'Choose an employee and a date.');
+    const { data: emp, error } = await supabase.from('payroll_employees').select('id, emp_code, name, site').eq('id', id).maybeSingle(); if (error) throw error; if (!emp) return bad(res, 'Employee not found.', 404);
+    const ps = await S.punchesBetween(id, date, date), rules = await A.loadRules(), r = A.dayResult(ps, rules);
+    res.json({ success: true, employee: emp, date, hours: r.hours, late: r.late, punches: ps.map(p => ({ id: p.id, kind: p.kind, at: p.punched_at, site: p.site || '', lat: p.lat === undefined ? null : p.lat, lng: p.lng === undefined ? null : p.lng, accuracy_m: p.accuracy_m === undefined ? null : p.accuracy_m, distance_m: p.distance_m === undefined ? null : p.distance_m, offline: !!p.offline, photo: !!p.photo_path, note: p.note || '' })) });
+  } catch (e) { fail(res, e, 'GET /attendance/day'); }
+});
 router.get('/logins', requirePerm('payroll.employees'), async (req, res) => {
   try {
     const [{ data: emps, error }, { data: users, error: e2 }] = await Promise.all([

@@ -45,6 +45,7 @@ async function requireAuth(req, res, next) {
     return res.status(401).json({ error: 'Invalid or expired session. Please log in again.' });
   }
 
+  if (payload.kind === 'emp' || !payload.id) return res.status(401).json({ error: 'Invalid or expired session. Please log in again.' });   // an employee's attendance token is not a staff login
   try {
     const { data: user, error } = await loadUserRow(payload.id);
 

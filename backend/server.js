@@ -47,6 +47,8 @@ const accountRouter   = require('./routes/account');
 const feedbackRouter  = require('./routes/feedback');
 const vehicleDocsRouter = require('./routes/vehicledocs');
 const payrollRouter = require('./routes/payroll');
+const meRouter = require('./routes/me');
+const attendanceRouter = require('./routes/attendance');
 const documentsUtil   = require('./utils/documents');
 const { ensureBucket } = require('./utils/photos');
 const { checkLogsTable } = require('./utils/activity');
@@ -101,13 +103,14 @@ if (allowedOrigins.length) app.use(cors({ origin: allowedOrigins }));
 
 // Extra browser hardening on every response.
 app.use((req, res, next) => {
-  res.set('Permissions-Policy', 'geolocation=(), microphone=(), payment=(), usb=()');
+  res.set('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=(), payment=(), usb=()');
   res.set('Cross-Origin-Resource-Policy', 'same-origin');
   next();
 });
 
 // Cap body size — the app only ever posts small JSON payloads (log entries),
 // so this blocks accidental/malicious oversized requests.
+app.use('/api/me/punch', express.json({ limit: '700kb' }));   // a punch carries a small selfie, so this one address takes a larger body
 app.use(express.json({ limit: '200kb' }));   // the app only ever sends JSON, so no other body format is accepted
 
 // Rate limiting (protect API from abuse). The login route has its own,
@@ -186,6 +189,8 @@ app.use('/api/payments',  paymentsRouter);
 app.use('/api/purchases', purchasesRouter);
 app.use('/api/permissions', permissionsRouter);
 app.use('/api/account',  accountRouter);       // the signed-in person's own PIN change
+app.use('/api/me', meRouter);                // the employee's own attendance app (Employee ID sign-in)
+app.use('/api/attendance', attendanceRouter);   // live board, rules, requests and sign-in help for the Admin
 app.use('/api/payroll', payrollRouter);   // employees, attendance, monthly payroll and pay slips
 app.use('/api/vehicle-docs', vehicleDocsRouter);   // each vehicle's Insurance / Permit / Tax / FC / PUCC dates and registration date
 app.use('/api/feedback', feedbackRouter);      // suggestions / problems / questions for the Admin

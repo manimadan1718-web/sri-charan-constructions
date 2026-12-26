@@ -7,7 +7,7 @@
  *     The cache is only a fallback for when the network fails.
  *   • Bump VERSION whenever you change the list below, so old caches are cleaned up.
  */
-const VERSION = 'v36';
+const VERSION = 'v37';
 const SHELL   = `scc-shell-${VERSION}`;
 const RUNTIME = `scc-runtime-${VERSION}`;
 
@@ -24,6 +24,10 @@ const PRECACHE = [
   '/js/account.js',
   '/js/vehicledocs.js',
   '/js/payroll.js',
+  '/js/attendance-admin.js',
+  '/me.html',
+  '/css/me.css',
+  '/js/me.js',
   '/js/i18n.js',
   '/js/i18n-data.js',
   '/fonts/ibm-plex-sans-latin-wght-normal.woff2',     // the offline page's font
@@ -78,6 +82,7 @@ async function page(request) {
   try {
     return await fetch(request);
   } catch {
+    if (new URL(request.url).pathname === '/me.html') { const app = await caches.match('/me.html'); if (app) return app; }   // the employee app still opens with no network
     return (await caches.match('/offline.html')) || new Response('You are offline.', { status: 503 });
   }
 }

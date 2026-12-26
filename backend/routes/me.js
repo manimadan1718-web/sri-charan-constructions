@@ -1,0 +1,297 @@
+/**
+ * The employee's own attendance app.  Everything is under /api/me.
+ *   POST /login           { emp_code, password }            -> token (valid 7 days)
+ *   POST /change-password { current, next }
+ *   GET  /home            today: punches, status, rules the phone needs
+ *   POST /punch           { kind:'in'|'out', lat, lng, accuracy, photo, device_id, client_id, client_time }
+ *   GET  /dashboard?month=YYYY-MM    calendar, counts, hours of the last 7 days
+ *   GET/POST /requests               my requests; send leave / regularise / permission / overtime
+ *   POST /requests/:id/cancel
+ *   GET  /payslips, GET /payslips/:month.pdf
+ *   GET  /team/today, /team/requests, POST /team/requests/:id/decide     (only for a supervisor / admin whose login is linked to this employee)
+ */
+const express = require('express');
+const router = express.Router();
+const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
+const crypto = require('crypto');
+const rateLimit = require('express-rate-limit');
+const supabase = require('../config/supabase');
+const { JWT_SECRET } = require('../middleware/auth');
+const { logActivity } = require('../utils/activity');
+const { serverError } = require('../utils/http');
+const { detectImage, BUCKET, ensureBucket } = require('../utils/photos');
+const P = require('../utils/payroll');
+const A = require('../utils/attendance');
+const S = require('../utils/attendanceStore');
+
+const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });
+const SETUP = 'Attendance needs a one-time database update. Run run-in-supabase-23-attendance.sql in Supabase > SQL Editor.';
+const isSetup = e => !!e && /(attendance_|pw_hash|must_change_pw|payroll_employees)/i.test(String(e.message || '')) && (/(schema cache|does not exist|relation|column)/i.test(String(e.message || '')) || ['PGRST200', 'PGRST204', 'PGRST205', '42P01', '42703'].includes(e.code));
+const fail = (res, e, where) => (e && e.user ? bad(res, e.message) : isSetup(e) ? res.status(503).json({ error: SETUP, setup_required: true }) : serverError(res, e, where));
+const pwTag = emp => (emp.pw_hash ? emp.pw_hash.slice(-8) : 'init');
+const ID_RE = /^[0-9a-zA-Z-]{1,64}$/;
+const MAX_FAILS = 5, LOCK_MIN = 15;
+
+const loginLimiter = rateLimit({ windowMs: 15 * 60 * 1000, max: 40, standardHeaders: true, legacyHeaders: false, message: { error: 'Too many sign-in attempts. Please try again in a few minutes.' } });
+
+router.post('/login', loginLimiter, async (req, res) => {
+  try {
+    const code = String((req.body && req.body.emp_code) || '').trim().toUpperCase(), password = String((req.body && req.body.password) || '');
+    if (!code || !password) return bad(res, 'Enter your Employee ID and password.');
+    const { data: emp, error } = await supabase.from('payroll_employees').select('*').eq('emp_code', code).maybeSingle();
+    if (error) throw error;
+    const wrong = () => bad(res, 'Employee ID or password is not correct.', 401);
+    if (!emp || emp.status !== 'active') return wrong();
+    if (emp.locked_until && new Date(emp.locked_until) > new Date()) return bad(res, `Too many wrong tries. Try again after ${Math.ceil((new Date(emp.locked_until) - Date.now()) / 60000)} minute(s), or ask the Admin to reset your password.`, 429);
+    const phone = A.DAYS_PHONE(emp.phone);
+    let ok = false;
+    if (emp.pw_hash) ok = await bcrypt.compare(password, emp.pw_hash);
+    else { if (!phone) return bad(res, 'No phone number is saved for you. Ask the Admin to add it.', 403); ok = A.DAYS_PHONE(password) === phone && password.replace(/\D/g, '').length >= 10; }
+    if (!ok) {
+      const fails = (emp.login_fails || 0) + 1, patch = { login_fails: fails };
+      if (fails >= MAX_FAILS) { patch.locked_until = new Date(Date.now() + LOCK_MIN * 60000).toISOString(); patch.login_fails = 0; }
+      await supabase.from('payroll_employees').update(patch).eq('id', emp.id);
+      await logActivity(req, { category: 'auth', action: 'login_failed', entityLabel: `Employee sign-in failed (${code})`, user: { id: emp.id, name: emp.name, role: 'employee' } });
+      return wrong();
+    }
+    await supabase.from('payroll_employees').update({ login_fails: 0, locked_until: null, last_login_at: new Date().toISOString() }).eq('id', emp.id);
+    await logActivity(req, { category: 'auth', action: 'login', entityLabel: 'Employee signed in', user: { id: emp.id, name: emp.name, role: 'employee' } });
+    const token = jwt.sign({ eid: emp.id, kind: 'emp', pv: pwTag(emp) }, JWT_SECRET, { algorithm: 'HS256', expiresIn: '7d' });
+    res.json({ success: true, token, must_change_password: emp.must_change_pw !== false, employee: { id: emp.id, emp_code: emp.emp_code, name: emp.name } });
+  } catch (e) { fail(res, e, 'POST /me/login'); }
+});
+
+/** Everything below needs the employee's token. */
+async function requireEmp(req, res, next) {
+  const h = req.headers.authorization;
+  if (!h || !h.startsWith('Bearer ')) return bad(res, 'Please sign in.', 401);
+  let pl; try { pl = jwt.verify(h.split(' ')[1], JWT_SECRET, { algorithms: ['HS256'] }); } catch { return bad(res, 'Your session has ended. Please sign in again.', 401); }
+  if (pl.kind !== 'emp' || !pl.eid) return bad(res, 'Please sign in.', 401);
+  try {
+    const { data: emp, error } = await supabase.from('payroll_employees').select('*').eq('id', pl.eid).maybeSingle();
+    if (error) throw error;
+    if (!emp || emp.status !== 'active' || pwTag(emp) !== pl.pv) return bad(res, 'Your session has ended. Please sign in again.', 401);
+    req.emp = emp; req.actor = { id: emp.id, name: emp.name, role: 'employee' };
+    next();
+  } catch (e) { fail(res, e, 'requireEmp'); }
+}
+router.use(requireEmp);
+const mustBeReady = (req, res, next) => (req.emp.must_change_pw !== false && !/change-password$/.test(req.path) ? bad(res, 'Please set a new password first.', 403) : next());
+router.use(mustBeReady);
+
+router.post('/change-password', async (req, res) => {
+  try {
+    const cur = String((req.body && req.body.current) || ''), next = String((req.body && req.body.next) || '');
+    const emp = req.emp, phone = A.DAYS_PHONE(emp.phone);
+    const okCur = emp.pw_hash ? await bcrypt.compare(cur, emp.pw_hash) : A.DAYS_PHONE(cur) === phone;
+    if (!okCur) return bad(res, 'Your current password is not correct.');
+    if (next.length < 6 || next.length > 40) return bad(res, 'The new password must be 6 to 40 characters.');
+    if (/\s/.test(next)) return bad(res, 'The password cannot contain spaces.');
+    if (A.DAYS_PHONE(next) === phone || next === emp.emp_code) return bad(res, 'Choose a password that is not your phone number or Employee ID.');
+    const hash = await bcrypt.hash(next, 10);
+    const { error } = await supabase.from('payroll_employees').update({ pw_hash: hash, must_change_pw: false, login_fails: 0 }).eq('id', emp.id);
+    if (error) throw error;
+    await logActivity(req, { category: 'auth', action: 'password_changed', entityLabel: 'Employee changed password', user: req.actor });
+    const token = jwt.sign({ eid: emp.id, kind: 'emp', pv: hash.slice(-8) }, JWT_SECRET, { algorithm: 'HS256', expiresIn: '7d' });
+    res.json({ success: true, token });
+  } catch (e) { fail(res, e, 'POST /me/change-password'); }
+});
+
+const publicEmp = e => ({ id: e.id, emp_code: e.emp_code, name: e.name, designation: e.designation, site: e.site, phone: e.phone, joined_on: String(e.joined_on).slice(0, 10) });
+async function teamScope(emp) {
+  if (!emp.user_id) return null;
+  const { data: u, error } = await supabase.from('users').select('id, name, role, active').eq('id', emp.user_id).maybeSingle();
+  if (error) throw error;
+  if (!u || u.active === false) return null;
+  const all = u.role === 'admin' || u.role === 'owner' || !emp.site;
+  return { user: u, all, allows: e => all || e.site === emp.site };
+}
+
+router.get('/home', async (req, res) => {
+  try {
+    const rules = await A.loadRules(), now = Date.now(), today = A.istParts(now).date;
+    const [punches, sites, scope] = await Promise.all([S.punchesBetween(req.emp.id, today, today), S.sitesWithLocation(), teamScope(req.emp)]);
+    const day = A.dayResult(punches, rules);
+    res.json({ success: true, employee: publicEmp(req.emp), today, server_time: new Date(now).toISOString(),
+      punches: punches.map(p => ({ id: p.id, kind: p.kind, at: p.punched_at, site: p.site, distance_m: p.distance_m, offline: p.offline })),
+      state: day.open ? 'in' : day.last ? 'done' : 'out', hours: day.hours, late: day.late, status: day.status,
+      rules: { selfie_required: rules.selfie_required, geofence_on: rules.geofence_on, device_lock: rules.device_lock, late_after: rules.late_after },
+      sites: sites.filter(s => s.lat !== null && s.lat !== undefined).map(s => ({ name: s.name, lat: Number(s.lat), lng: Number(s.lng), radius_m: Number(s.radius_m) || rules.radius_m })),
+      team: !!scope });
+  } catch (e) { fail(res, e, 'GET /me/home'); }
+});
+
+const DATAURL = /^data:image\/(?:jpeg|png|webp);base64,([A-Za-z0-9+/=]+)$/;
+async function savePunchPhoto(dataUrl) {
+  const m = DATAURL.exec(String(dataUrl || '')); if (!m) throw S.userErr('The photo could not be read. Please take it again.');
+  const buf = Buffer.from(m[1], 'base64'); if (buf.length > 600 * 1024) throw S.userErr('The photo is too large. Please take it again.');
+  const kind = detectImage(buf); if (!kind) throw S.userErr('That file is not a photo.');
+  const d = new Date(), path = `punch/${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${crypto.randomUUID()}.${kind.ext}`;
+  const send = () => supabase.storage.from(BUCKET).upload(path, buf, { contentType: kind.type, cacheControl: '3600', upsert: false });
+  let { error } = await send();
+  if (error && /bucket/i.test(String(error.message || ''))) { if (await ensureBucket()) ({ error } = await send()); }
+  if (error) throw error;
+  return path;
+}
+router.post('/punch', async (req, res) => {
+  try {
+    const b = req.body || {}, emp = req.emp, rules = await A.loadRules();
+    const kind = b.kind; if (kind !== 'in' && kind !== 'out') return bad(res, 'Choose punch in or punch out.');
+    const device = String(b.device_id || '').slice(0, 64); if (!/^[0-9a-zA-Z-]{8,64}$/.test(device)) return bad(res, 'This phone could not be identified. Please reload the page.');
+    const clientId = b.client_id ? String(b.client_id).slice(0, 64) : null; if (clientId && !ID_RE.test(clientId)) return bad(res, 'Invalid request.');
+    if (clientId) { const { data: dup } = await supabase.from('attendance_punches').select('id, kind, punched_at').eq('client_id', clientId).maybeSingle(); if (dup) return res.json({ success: true, duplicate: true, kind: dup.kind, at: dup.punched_at }); }
+    // when: the phone's clock is trusted only for a punch that was waiting for the network (and never in the future or older than 36 hours)
+    let when = Date.now(), offline = false;
+    if (b.client_time) { const t = Date.parse(b.client_time); if (Number.isFinite(t) && t < Date.now() - 120000 && t > Date.now() - 36 * 3600000) { when = t; offline = true; } }
+    const date = A.istParts(when).date;
+    if (rules.device_lock) {
+      if (emp.device_id && emp.device_id !== device) return bad(res, 'This is not your registered phone. Ask the Admin to allow your new phone.', 403);
+      if (!emp.device_id) { const { error } = await supabase.from('payroll_employees').update({ device_id: device }).eq('id', emp.id); if (error) throw error; }
+    }
+    const lat = Number(b.lat), lng = Number(b.lng), hasLoc = Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && b.lat !== null && b.lat !== '';
+    let site = '', dist = null;
+    const sites = await S.sitesWithLocation(), near = hasLoc ? A.nearestSite(sites, lat, lng, rules) : null;
+    if (rules.geofence_on) {
+      if (!hasLoc) return bad(res, 'Your location is needed to punch. Turn on location for this website and try again.');
+      if (near) { if (near.distance > near.allow) return bad(res, `You are ${near.distance} m from ${near.name}. You can punch only within ${near.allow} m of a site.`, 403); site = near.name; dist = near.distance; }
+    } else if (near) { site = near.name; dist = near.distance; }
+    if (!site) site = emp.site || '';
+    const existing = await S.punchesBetween(emp.id, date, date), day = A.dayResult(existing, rules);
+    if (kind === 'in' && day.first) return bad(res, 'You have already punched in today.', 409);
+    if (kind === 'out' && !day.first) return bad(res, 'Punch in first.', 409);
+    let photo = null;
+    if (rules.selfie_required && !b.photo) return bad(res, 'Please take a selfie to punch.');
+    if (b.photo) photo = await savePunchPhoto(b.photo);
+    const row = { employee_id: emp.id, att_date: date, kind, punched_at: new Date(when).toISOString(), site, lat: hasLoc ? lat : null, lng: hasLoc ? lng : null, accuracy_m: Number.isFinite(Number(b.accuracy)) ? Math.round(Number(b.accuracy)) : null, distance_m: dist, photo_path: photo, device_id: device, offline, client_id: clientId };
+    const { error } = await supabase.from('attendance_punches').insert(row);
+    if (error) { if (error.code === '23505') return res.json({ success: true, duplicate: true }); throw error; }
+    const sync = await S.syncDay(emp, date, rules);
+    await logActivity(req, { category: 'payroll', action: kind === 'in' ? 'punch_in' : 'punch_out', entityType: 'attendance', entityLabel: `${emp.emp_code} punched ${kind}${site ? ' at ' + site : ''}${offline ? ' (sent later)' : ''}`, user: req.actor });
+    res.json({ success: true, kind, at: row.punched_at, site, distance_m: dist, status: sync.result.status, hours: sync.result.hours, late: sync.result.late });
+  } catch (e) { fail(res, e, 'POST /me/punch'); }
+});
+
+router.get('/dashboard', async (req, res) => {
+  try {
+    const month = String(req.query.month || P.todayIST().slice(0, 7)); if (!P.validMonth(month)) return bad(res, 'Choose a valid month.');
+    const [cfg, rules] = await Promise.all([S.payrollConfig(), A.loadRules()]), from = P.dayOf(month, 1), to = P.dayOf(month, P.daysInMonth(month));
+    const [{ data: att, error }, punches] = await Promise.all([supabase.from('payroll_attendance').select('att_date, status, ot_hours').eq('employee_id', req.emp.id).gte('att_date', from).lte('att_date', to), S.punchesBetween(req.emp.id, from, to)]);
+    if (error) throw error;
+    const days = {}, counts = { present: 0, absent: 0, half: 0, leave: 0, late: 0, ot_hours: 0 };
+    (att || []).forEach(r => { const d = String(r.att_date).slice(0, 10); days[d] = r.status; if (r.status === 'P') counts.present++; else if (r.status === 'A') counts.absent++; else if (r.status === 'H') counts.half++; else if (r.status === 'L') counts.leave++; counts.ot_hours += Number(r.ot_hours) || 0; });
+    const by = {}; punches.forEach(p => { (by[p.att_date] = by[p.att_date] || []).push(p); });
+    const hours = {}; Object.keys(by).forEach(d => { const r = A.dayResult(by[d], rules); hours[d] = r.hours; if (r.late) counts.late++; });
+    const last7 = []; for (let i = 6; i >= 0; i--) { const d = A.istParts(Date.now() - i * 86400000).date; last7.push({ date: d, hours: hours[d] !== undefined ? hours[d] : null }); }
+    const wantLast7 = last7.some(x => x.date.slice(0, 7) !== month) ? await (async () => { const f = last7[0].date, t = last7[6].date, ps = await S.punchesBetween(req.emp.id, f, t), g = {}; ps.forEach(p => { (g[p.att_date] = g[p.att_date] || []).push(p); }); return last7.map(x => ({ date: x.date, hours: g[x.date] ? A.dayResult(g[x.date], rules).hours : null })); })() : last7;
+    res.json({ success: true, month, days, counts, last7: wantLast7, weekly_off: cfg.weekly_off, holidays: (cfg.holidays || []).filter(h => h.date.slice(0, 7) === month).map(h => ({ date: h.date, name: h.name })), joined_on: String(req.emp.joined_on).slice(0, 10), today: P.todayIST() });
+  } catch (e) { fail(res, e, 'GET /me/dashboard'); }
+});
+
+/* ── requests ── */
+const KINDS = ['leave', 'regularise', 'permission', 'overtime'];
+router.get('/requests', async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('attendance_requests').select('*').eq('employee_id', req.emp.id).order('created_at', { ascending: false }).limit(60);
+    if (error) throw error;
+    res.json({ success: true, data: (data || []).map(r => ({ ...r, date_from: String(r.date_from).slice(0, 10), date_to: String(r.date_to).slice(0, 10) })) });
+  } catch (e) { fail(res, e, 'GET /me/requests'); }
+});
+router.post('/requests', async (req, res) => {
+  try {
+    const b = req.body || {}, kind = b.kind, today = P.todayIST();
+    if (!KINDS.includes(kind)) return bad(res, 'Choose the kind of request.');
+    const date_from = String(b.date_from || ''), date_to = String(b.date_to || b.date_from || '');
+    if (!P.validDay(date_from) || !P.validDay(date_to)) return bad(res, 'Choose a valid date.');
+    if (date_to < date_from) return bad(res, 'The last date cannot be before the first date.');
+    const reason = P.clean(b.reason, 200); if (reason.length < 3) return bad(res, 'Write a short reason.');
+    const row = { employee_id: req.emp.id, kind, date_from, date_to, reason, status: 'pending' };
+    const ago = n => A.istParts(Date.now() - n * 86400000).date;
+    if (kind === 'leave') { if ((new Date(date_to) - new Date(date_from)) / 86400000 > 30) return bad(res, 'A leave request can cover up to 31 days.'); if (date_from < ago(30)) return bad(res, 'Leave can be asked for dates from the last 30 days onward.'); }
+    else row.date_to = date_from;
+    if (kind === 'regularise') {
+      if (date_from > today) return bad(res, 'You can only fix a day that has passed.'); if (date_from < ago(14)) return bad(res, 'You can fix a missed punch from the last 14 days only.');
+      const t = v => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(v || '')); if (!t(b.in_time) || !t(b.out_time)) return bad(res, 'Enter the in time and out time (for example 08:00 and 17:30).');
+      if (b.out_time <= b.in_time) return bad(res, 'The out time must be after the in time.');
+      row.in_time = b.in_time; row.out_time = b.out_time;
+    }
+    if (kind === 'permission' || kind === 'overtime') {
+      const h = Number(b.hours); const max = kind === 'overtime' ? 12 : 8; if (!Number.isFinite(h) || h < 0.5 || h > max) return bad(res, `Hours must be from 0.5 to ${max}.`);
+      row.hours = h; if (date_from < ago(14)) return bad(res, 'Choose a date from the last 14 days or later.');
+    }
+    const { data: dup } = await supabase.from('attendance_requests').select('id').eq('employee_id', req.emp.id).eq('kind', kind).eq('date_from', row.date_from).eq('status', 'pending').maybeSingle();
+    if (dup) return bad(res, 'You already have a waiting request for that day.', 409);
+    const { data, error } = await supabase.from('attendance_requests').insert(row).select().single();
+    if (error) throw error;
+    await logActivity(req, { category: 'payroll', action: 'request_sent', entityType: 'attendance', entityLabel: `${req.emp.emp_code} asked for ${kind} (${row.date_from})`, user: req.actor });
+    res.json({ success: true, data });
+  } catch (e) { fail(res, e, 'POST /me/requests'); }
+});
+router.post('/requests/:id/cancel', async (req, res) => {
+  try {
+    if (!ID_RE.test(req.params.id)) return bad(res, 'Request not found.', 404);
+    const { data, error } = await supabase.from('attendance_requests').update({ status: 'cancelled' }).eq('id', req.params.id).eq('employee_id', req.emp.id).eq('status', 'pending').select('id');
+    if (error) throw error; if (!data || !data.length) return bad(res, 'Only a waiting request can be withdrawn.', 409);
+    res.json({ success: true });
+  } catch (e) { fail(res, e, 'POST /me/requests/cancel'); }
+});
+
+/* ── pay slips ── */
+router.get('/payslips', async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('payroll_months').select('month, status').in('status', ['finalised', 'paid']).order('month', { ascending: false }).limit(24);
+    if (error) throw error;
+    const { data: lines } = await supabase.from('payroll_lines').select('month').eq('employee_id', req.emp.id);
+    const has = new Set((lines || []).map(l => l.month));
+    res.json({ success: true, months: (data || []).filter(m => has.has(m.month)).map(m => ({ month: m.month, label: P.monthName(m.month) })) });
+  } catch (e) { fail(res, e, 'GET /me/payslips'); }
+});
+router.get('/payslips/:month.pdf', async (req, res) => {
+  try {
+    const month = String(req.params.month); if (!P.validMonth(month)) return bad(res, 'Choose a valid month.');
+    const pr = await require('./payroll').payrollOf(month);
+    if (!(pr.month.status === 'finalised' || pr.month.status === 'paid')) return bad(res, 'The pay slip is ready after the payroll is finalised.', 409);
+    const lines = pr.lines.filter(l => l.employee_id === req.emp.id); if (!lines.length) return bad(res, 'Pay slip not found.', 404);
+    const pdf = await require('../utils/payslipPdf').build(lines, month, pr.cfg);
+    await logActivity(req, { category: 'payroll', action: 'payslip_generated', entityType: 'payroll', entityLabel: `${req.emp.emp_code} downloaded the ${P.monthName(month)} pay slip`, user: req.actor });
+    res.setHeader('Content-Type', 'application/pdf'); res.setHeader('Content-Disposition', `attachment; filename="PaySlip-${req.emp.emp_code}-${month}.pdf"`); res.send(pdf);
+  } catch (e) { fail(res, e, 'GET /me/payslip pdf'); }
+});
+
+/* ── team (a supervisor / admin whose login is linked to this employee) ── */
+async function needTeam(req, res) { const s = await teamScope(req.emp); if (!s) { bad(res, 'This is only for supervisors.', 403); return null; } return s; }
+router.get('/team/today', async (req, res) => {
+  try {
+    const s = await needTeam(req, res); if (!s) return;
+    const rules = await A.loadRules(), today = A.istParts(Date.now()).date;
+    const { data: emps, error } = await supabase.from('payroll_employees').select('id, emp_code, name, site, designation, status').eq('status', 'active').limit(2000);
+    if (error) throw error;
+    const mine = (emps || []).filter(s.allows);
+    const { data: ps, error: e2 } = await supabase.from('attendance_punches').select('employee_id, kind, punched_at, site').eq('att_date', today).limit(5000);
+    if (e2) throw e2;
+    const by = {}; (ps || []).forEach(p => { (by[p.employee_id] = by[p.employee_id] || []).push(p); });
+    const rows = mine.map(e => { const r = A.dayResult(by[e.id] || [], rules); return { emp_code: e.emp_code, name: e.name, site: e.site, in: r.first ? r.first.punched_at : null, out: r.last ? r.last.punched_at : null, late: r.late, state: !r.first ? 'none' : r.last ? 'out' : 'in' }; });
+    const { count } = await supabase.from('attendance_requests').select('id', { count: 'exact', head: true }).eq('status', 'pending');
+    res.json({ success: true, scope: s.all ? 'all' : req.emp.site, rows, counts: { total: rows.length, present: rows.filter(r => r.state !== 'none').length, none: rows.filter(r => r.state === 'none').length, late: rows.filter(r => r.late).length }, pending: count || 0 });
+  } catch (e) { fail(res, e, 'GET /me/team/today'); }
+});
+router.get('/team/requests', async (req, res) => {
+  try {
+    const s = await needTeam(req, res); if (!s) return;
+    const { data, error } = await supabase.from('attendance_requests').select('*, payroll_employees(id, emp_code, name, site)').eq('status', 'pending').order('created_at', { ascending: true }).limit(200);
+    if (error) throw error;
+    res.json({ success: true, data: (data || []).filter(r => r.payroll_employees && s.allows(r.payroll_employees) && r.employee_id !== req.emp.id).map(r => ({ id: r.id, kind: r.kind, date_from: String(r.date_from).slice(0, 10), date_to: String(r.date_to).slice(0, 10), hours: r.hours, in_time: r.in_time, out_time: r.out_time, reason: r.reason, name: r.payroll_employees.name, emp_code: r.payroll_employees.emp_code })) });
+  } catch (e) { fail(res, e, 'GET /me/team/requests'); }
+});
+router.post('/team/requests/:id/decide', async (req, res) => {
+  try {
+    const s = await needTeam(req, res); if (!s) return;
+    if (!ID_RE.test(req.params.id)) return bad(res, 'Request not found.', 404);
+    const approve = !!(req.body && req.body.approve);
+    const r = await S.decideRequest(req.params.id, approve, req.body && req.body.note, `${req.emp.name} (supervisor)`, e => s.allows(e) && e.id !== req.emp.id);
+    await logActivity(req, { category: 'payroll', action: approve ? 'request_approved' : 'request_rejected', entityType: 'attendance', entityLabel: `${r.employee.emp_code} ${r.request.kind} ${String(r.request.date_from).slice(0, 10)}`, user: { id: s.user.id, name: s.user.name, role: s.user.role } });
+    res.json({ success: true, effect: r.effect });
+  } catch (e) { fail(res, e, 'POST /me/team/decide'); }
+});
+
+module.exports = router;

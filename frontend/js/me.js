@@ -106,7 +106,15 @@
     const n = nearest(); if (!n) return `<span class="me-chip ok">&#9679; Location found${S.pos.acc ? ` (+/- ${Math.round(S.pos.acc)} m)` : ''}</span><small style="display:block;margin-top:4px;color:#5B6678">Your location is saved with each punch. The Admin has not set the site location yet, so the distance is not checked.</small>`;
     return n.d <= n.allow ? `<span class="me-chip ok">&#9679; At ${esc(n.name)} (${n.d} m)</span>` : (h.rules.geofence_on ? `<span class="me-chip bad">${n.d} m from ${esc(n.name)}. Go to the site to punch.</span>` : `<span class="me-chip">${n.d} m from ${esc(n.name)}</span>`);
   }
-  function paintChip() { const c = $('me-chip'); if (c) c.innerHTML = chipHtml(); }
+  function paintChip() { const c = $('me-chip'); if (c) c.innerHTML = chipHtml(); paintMap(); }
+  // Google Maps, as it is: the map shows your live position (a new map is drawn only when you have moved about 15 m).
+  let mapAt = null;
+  function paintMap() {
+    const box = $('me-map'); if (!box) { mapAt = null; return; } if (!S.pos) return;
+    if (mapAt && dist(mapAt.lat, mapAt.lng, S.pos.lat, S.pos.lng) < 15 && box.firstChild) return;
+    mapAt = { lat: S.pos.lat, lng: S.pos.lng };
+    box.innerHTML = `<iframe title="Your live location on Google Maps" loading="lazy" referrerpolicy="no-referrer-when-downgrade" src="https://maps.google.com/maps?q=${S.pos.lat.toFixed(6)},${S.pos.lng.toFixed(6)}&z=18&hl=en&output=embed"></iframe><a class="me-map" target="_blank" rel="noopener" href="https://www.google.com/maps?q=${S.pos.lat.toFixed(6)},${S.pos.lng.toFixed(6)}">Open in Google Maps</a>`;
+  }
 
   /* ── home / punch ── */
   let clockT = null;
@@ -117,12 +125,13 @@
     const d = istNow(), dateTxt = `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()]}, ${d.getUTCDate()} ${MONTHS[d.getUTCMonth()].slice(0, 3)} ${d.getUTCFullYear()}`;
     shell('Home', `${q.length ? `<div class="me-queue">${q.length} punch${q.length > 1 ? 'es are' : ' is'} saved on this phone and will be sent when the network returns.</div>` : ''}
       <div class="me-hello">Welcome,<b>${esc(h.employee.name)}</b></div><div class="me-clock" id="me-clock"></div><div class="me-date">${dateTxt}</div>
-      <div style="text-align:center;margin-top:12px" id="me-chip">${chipHtml()}</div>
+      <div style="text-align:center;margin-top:12px" id="me-chip">${chipHtml()}</div><div class="me-live" id="me-map"></div>
       <button class="me-punch ${cls}" id="me-punch" ${h.state === 'done' ? 'disabled' : ''}><span>${h.state === 'in' ? '&#9726;' : '&#9757;'}</span>${label}</button>
       <div class="me-3"><div>In<b>${ins[0] ? hm(ins[0].at) : '--:--'}</b></div><div>Out<b>${outs.length ? hm(outs[outs.length - 1].at) : '--:--'}</b></div><div>Hours<b>${hrs(h.state === 'in' && ins[0] ? Math.max(0, (Date.now() + S.offset - new Date(ins[0].at).getTime()) / 3600000) : h.hours)}</b></div></div>
       ${h.late ? '<p class="me-hint" style="color:#B34F00;font-weight:600">You punched in after ' + esc(h.rules.late_after) + ' today (late).</p>' : ''}
       <p class="me-hint">${h.rules.selfie_required ? 'A selfie is taken with each punch. ' : ''}No network? The punch is saved on your phone and sent later.</p>`);
     tickClock(); if (!clockT) clockT = setInterval(tickClock, 1000); watch();
+    mapAt = null; paintMap();
     $('me-punch').onclick = () => { if (h.state !== 'done') punchFlow(h.state === 'out' ? 'in' : 'out'); };
   }
   function dialog(html) { const ov = document.createElement('div'); ov.className = 'me-ov'; ov.innerHTML = `<div class="me-box" role="dialog" aria-modal="true"><button class="me-x" aria-label="Close" type="button">&times;</button>${html}</div>`; document.body.appendChild(ov); const close = () => ov.remove(); ov.querySelector('.me-x').onclick = close; ov.addEventListener('mousedown', e => { ov._d = e.target === ov; }); ov.addEventListener('click', e => { if (ov._d && e.target === ov) close(); }); return { el: ov.querySelector('.me-box'), close }; }

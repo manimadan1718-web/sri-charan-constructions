@@ -66,3 +66,4 @@ button, input, select, textarea { font: inherit; color: inherit; }
 @media (min-width: 560px) { body { padding: 18px 0; } .me-root { border-radius: 18px; overflow: hidden; min-height: calc(100vh - 36px); } .me-nav { bottom: 18px; border-radius: 0 0 18px 18px; } }
 .me-cal .d.tap { cursor: pointer; border-radius: 10px; -webkit-tap-highlight-color: transparent; } .me-cal .d.tap:active, .me-cal .d.tap:focus-visible { background: #FFF1E0; outline: none; }
 .me-map { color: #B45309; font-weight: 700; font-size: 13px; text-decoration: underline; white-space: nowrap; }
+.me-live { margin: 14px 0 0; text-align: center; } .me-live iframe { width: 100%; height: 190px; border: 0; border-radius: 14px; box-shadow: 0 1px 4px rgba(16,24,40,.12); display: block; } .me-live .me-map { display: inline-block; margin-top: 6px; }

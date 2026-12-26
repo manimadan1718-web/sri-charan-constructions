@@ -90,6 +90,7 @@ app.use(helmet({
       baseUri: ["'self'"],
       formAction: ["'self'"],
       frameAncestors: ["'self'"],
+      frameSrc: ["'self'", 'https://www.google.com', 'https://maps.google.com'],   // the live map on the employee attendance screen
     },
   },
 }));

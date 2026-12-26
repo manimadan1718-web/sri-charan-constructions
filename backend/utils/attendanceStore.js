@@ -66,7 +66,8 @@ async function applyRequest(r, emp, actor, rules) {
   if (r.kind === 'regularise') {
     const at = t => new Date(`${date}T${t}:00+05:30`).toISOString();
     const have = await punchesBetween(emp.id, date, date), rows = [];
-    if (!have.some(p => p.kind === 'in')) rows.push({ employee_id: emp.id, att_date: date, kind: 'in', punched_at: at(r.in_time), site: emp.site || '', note: `Regularised, approved by ${actor}` });
+    const firstIn = have.filter(p => p.kind === 'in').map(p => +new Date(p.punched_at)).sort((a, b) => a - b)[0];
+    if (firstIn === undefined || +new Date(at(r.in_time)) < firstIn) rows.push({ employee_id: emp.id, att_date: date, kind: 'in', punched_at: at(r.in_time), site: emp.site || '', note: `Regularised, approved by ${actor}` });
     if (r.out_time) rows.push({ employee_id: emp.id, att_date: date, kind: 'out', punched_at: at(r.out_time), site: emp.site || '', note: `Regularised, approved by ${actor}` });
     if (rows.length) { const { error } = await supabase.from('attendance_punches').insert(rows); if (error) throw error; }
     const day = A.dayResult(await punchesBetween(emp.id, date, date), rules);

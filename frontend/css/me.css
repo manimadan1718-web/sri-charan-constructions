@@ -64,3 +64,5 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .me-toast { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 80; background: #1B2433; color: #fff; padding: 12px 18px; border-radius: 10px; font-size: 14px; max-width: 90vw; box-shadow: 0 8px 24px rgba(0,0,0,.3); } .me-toast.bad { background: var(--bad); }
 .me-spin { text-align: center; padding: 40px 0; color: var(--mut); }
 @media (min-width: 560px) { body { padding: 18px 0; } .me-root { border-radius: 18px; overflow: hidden; min-height: calc(100vh - 36px); } .me-nav { bottom: 18px; border-radius: 0 0 18px 18px; } }
+.me-cal .d.tap { cursor: pointer; border-radius: 10px; -webkit-tap-highlight-color: transparent; } .me-cal .d.tap:active, .me-cal .d.tap:focus-visible { background: #FFF1E0; outline: none; }
+.me-map { color: #B45309; font-weight: 700; font-size: 13px; text-decoration: underline; white-space: nowrap; }

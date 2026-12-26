@@ -2,7 +2,7 @@
    Screens: Overview · Attendance · Employee Onboarding · Monthly Payroll · Pay Slips · Payroll Configuration.
    Everything is calculated on the server; the screen only shows it (except the live "breakup" preview while onboarding). */
 const PR = { open: false, view: 'overview', month: '', meta: null, cfg: null, emps: null, att: null, pay: null, slips: null, ov: null, site: '', q: '', day: '', mode: '', wiz: null, busy: false };
-const PR_NAV = [['overview', 'Overview', null], ['attendance', 'Attendance', 1], ['live', 'Live Attendance', '●'], ['attreq', 'Attendance Requests', '✓'], ['employees', 'Employee Onboarding', 2], ['payroll', 'Monthly Payroll', 3], ['payslips', 'Pay Slips', 4], ['reports', 'Reports', 5], ['config', 'Payroll Configuration', 6]];
+const PR_NAV = [['overview', 'Overview', null], ['attendance', 'Attendance', 1], ['live', 'Live Attendance', '●'], ['attreq', 'Attendance Requests', '✓'], ['attset', 'Attendance Settings', '⚙'], ['employees', 'Employee Onboarding', 2], ['payroll', 'Monthly Payroll', 3], ['payslips', 'Pay Slips', 4], ['reports', 'Reports', 5], ['config', 'Payroll Configuration', 6]];
 const prCan = k => PR.meta && PR.meta.can && PR.meta.can[k];
 const prInr = n => '₹' + Math.round(Number(n) || 0).toLocaleString('en-IN');
 const prNum = n => Math.round(Number(n) || 0).toLocaleString('en-IN');
@@ -62,13 +62,13 @@ function closePayroll(fromPop) {
   if (!fromPop) { try { if (history.state && history.state.pr) history.back(); } catch { /* ignore */ } }
 }
 function prRenderNav() {
-  const ok = { overview: true, attendance: true, live: true, attreq: true, employees: true, payroll: prCan('run'), payslips: can('payroll.payslips'), reports: prCan('run'), config: prCan('config') };
+  const ok = { overview: true, attendance: true, live: true, attreq: true, attset: true, employees: true, payroll: prCan('run'), payslips: can('payroll.payslips'), reports: prCan('run'), config: prCan('config') };
   prQ('pr-nav').innerHTML = PR_NAV.filter(n => ok[n[0]]).map(([k, label, n]) => `<button type="button" data-v="${k}" class="${PR.view === k ? 'on' : ''}">${n ? `<i>${n}</i>` : '<i class="h">⌂</i>'}<span>${label}</span></button>`).join('');
 }
 async function prGo(v) {
   PR.view = v; prRenderNav(); prQ('pr-pop').hidden = true;
   const main = prQ('pr-main'); main.innerHTML = '<div class="pr-empty">Loading…</div>'; main.scrollTop = 0;
-  try { await ({ overview: prOverview, attendance: prAttendance, live: prLive, attreq: prAttReq, employees: prEmployees, payroll: prPayroll, payslips: prPayslips, reports: prReports, config: prConfig }[v] || prOverview)(); }
+  try { await ({ overview: prOverview, attendance: prAttendance, live: prLive, attreq: prAttReq, attset: prAttSet, employees: prEmployees, payroll: prPayroll, payslips: prPayslips, reports: prReports, config: prConfig }[v] || prOverview)(); }
   catch (e) { main.innerHTML = `<div class="pr-empty pr-bad">${esc(prErr(e))}</div>`; }
 }
 const prMonthBar = (extra = '') => `<div class="pr-mbar"><button type="button" class="pr-ib" data-mshift="-1" aria-label="Previous month">‹</button><strong id="pr-mname">${prMonthName(PR.month)}</strong><button type="button" class="pr-ib" data-mshift="1" aria-label="Next month">›</button><input type="month" id="pr-month" value="${PR.month}" aria-label="Choose month">${extra}</div>`;
@@ -452,14 +452,14 @@ async function prConfig() {
     <div class="card pr-card"><div class="pr-ct">Attendance and overtime</div><div class="form-grid">${inp('cf-hv', c.attendance.half_value, { l: 'A half day counts as', h: '0.5 = half a day paid.' })}${inp('cf-hd', c.attendance.hours_per_day, { l: 'Working hours in a day' })}${inp('cf-om', c.attendance.ot_multiplier, { l: 'Overtime rate (× hourly pay)', h: 'Hourly pay = CTC ÷ salary days ÷ hours.' })}${inp('cf-ld', c.attendance.lock_day, { l: 'Remind to lock attendance on day' })}</div>${sw('cf-oton', c.attendance.ot_on, 'Pay overtime')}</div>
     <div class="card pr-card"><div class="pr-ct">Paid leave and gratuity</div><div class="form-grid"><div>${sw('cf-lvon', c.leave.on, 'Track paid leave balance (days beyond the balance become unpaid)')}</div>${inp('cf-lvq', c.leave.quota, { l: 'Paid leave days per year', h: 'January to December. Unused days are not carried forward.' })}<div>${sw('cf-lvenc', c.leave.encash_on_exit, 'Pay unused leave when someone leaves')}${sw('cf-gron', c.gratuity.on, 'Suggest gratuity when someone leaves (5 or more years)')}</div></div></div>
     <div class="card pr-card"><div class="pr-ct">Pay slip template</div><div class="form-grid">${inp('cf-sa', c.slip.address, { t: 'text', l: 'Company address on pay slip', m: 400 })}${inp('cf-sg', c.slip.gstin || '', { t: 'text', l: 'GSTIN', m: 20, h: 'Printed under the address. Leave empty to hide.' })}${inp('cf-sf', c.slip.footer, { t: 'text', l: 'Footer line', m: 160 })}</div>${sw('cf-slogo', c.slip.logo, 'Show logo')}${sw('cf-saon', c.slip.address_on, 'Show address')}${sw('cf-swon', c.slip.words_on, 'Show net pay in words')}</div>
-    <div id="cf-att"></div><div class="form-error" id="cf-err" role="alert"></div>`;
+    <div class="form-error" id="cf-err" role="alert"></div>`;
   const drawHol = () => { prQ('cf-hol').innerHTML = PR.hol.length ? PR.hol.map((h, i) => `<div class="pr-adj" data-h="${i}"><input data-f="date" type="date" value="${h.date}" ${dis}><input data-f="name" value="${esc(h.name)}" maxlength="60" placeholder="Holiday name" ${dis}>${ed ? `<button type="button" class="btn btn-outline btn-sm" data-hrm="${i}">Remove</button>` : ''}</div>`).join('') : '<p class="pr-muted">No holidays added.</p>'; };
   const syncHol = () => { prQ('cf-hol').querySelectorAll('[data-h]').forEach(el => { const i = +el.dataset.h; PR.hol[i].date = el.querySelector('[data-f=date]').value; PR.hol[i].name = el.querySelector('[data-f=name]').value; }); };
   drawHol();
   if (ed) {
     prQ('cf-holadd').onclick = () => { syncHol(); PR.hol.push({ date: '', name: '' }); drawHol(); };
     prQ('cf-hol').addEventListener('click', e => { const b = e.target.closest('[data-hrm]'); if (b) { syncHol(); PR.hol.splice(+b.dataset.hrm, 1); drawHol(); } });
-    prMonthControls(); prAttCfg();
+    prMonthControls();
   }
   const sv = prQ('cf-save'); if (!sv) return;
   const v = id => prQ(id).value, ch = id => prQ(id).checked;

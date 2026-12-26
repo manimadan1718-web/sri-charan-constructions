@@ -103,7 +103,7 @@
   function chipHtml() {
     const h = S.home; if (S.posErr && !S.pos) return `<span class="me-chip bad">${esc(S.posErr)}</span>`;
     if (!S.pos) return '<span class="me-chip">Finding your location...</span>';
-    const n = nearest(); if (!n) return `<span class="me-chip ok">&#9679; Location found${S.pos.acc ? ` (+/- ${Math.round(S.pos.acc)} m)` : ''}</span>`;
+    const n = nearest(); if (!n) return `<span class="me-chip ok">&#9679; Location found${S.pos.acc ? ` (+/- ${Math.round(S.pos.acc)} m)` : ''}</span><small style="display:block;margin-top:4px;color:#5B6678">Your location is saved with each punch. The Admin has not set the site location yet, so the distance is not checked.</small>`;
     return n.d <= n.allow ? `<span class="me-chip ok">&#9679; At ${esc(n.name)} (${n.d} m)</span>` : (h.rules.geofence_on ? `<span class="me-chip bad">${n.d} m from ${esc(n.name)}. Go to the site to punch.</span>` : `<span class="me-chip">${n.d} m from ${esc(n.name)}</span>`);
   }
   function paintChip() { const c = $('me-chip'); if (c) c.innerHTML = chipHtml(); }
@@ -163,13 +163,21 @@
 
   /* ── dashboard ── */
   async function loadDash() { S.month = S.month || todayIST().slice(0, 7); S.dash = await api('GET', '/dashboard?month=' + S.month); }
+  const mapLink = (lat, lng) => lat === null || lat === undefined || lng === null || lng === undefined ? '' : `<a class="me-map" target="_blank" rel="noopener" href="https://www.google.com/maps?q=${encodeURIComponent(lat + ',' + lng)}">View on map</a>`;
+  async function showDay(date) {
+    try {
+      const r = await api('GET', `/day?date=${encodeURIComponent(date)}`), names = { P: 'Present', A: 'Absent', H: 'Half day', L: 'Leave', W: 'Weekly off' };
+      const rows = r.punches.map(p => `<div class="me-row"><div><b>${p.kind === 'in' ? 'Punch in' : 'Punch out'}</b> &middot; ${hm(p.at)}${p.offline ? ' <small style="display:inline">(sent later)</small>' : ''}<small>${p.lat !== null ? `${p.site ? esc(p.site) + ' &middot; ' : ''}${p.distance_m !== null ? Math.round(p.distance_m) + ' m from site &middot; ' : ''}${Number(p.lat).toFixed(5)}, ${Number(p.lng).toFixed(5)}${p.accuracy_m ? ' (+/- ' + Math.round(p.accuracy_m) + ' m)' : ''}` : (p.note ? esc(p.note) : 'No location')}</small></div><div style="text-align:right">${mapLink(p.lat, p.lng)}</div></div>`).join('');
+      dialog(`<h2>${dmy(date)}</h2><div class="me-kv"><span>Day</span><b>${r.status ? names[r.status] || r.status : 'Not marked'}${r.late ? ' &middot; Late' : ''}</b></div><div class="me-kv"><span>Hours worked</span><b>${Math.floor(r.hours)}h ${String(Math.round((r.hours % 1) * 60)).padStart(2, '0')}m</b></div>${r.ot_hours ? `<div class="me-kv"><span>Overtime</span><b>${r.ot_hours} h</b></div>` : ''}${rows || '<div class="me-empty">No punches on this day.</div>'}`);
+    } catch (e) { if (!e.signedOut) toast(e.message, true); }
+  }
   function viewDash() {
     const d = S.dash, c = d.counts, [y, m] = d.month.split('-').map(Number), first = new Date(Date.UTC(y, m - 1, 1)).getUTCDay(), dim = new Date(Date.UTC(y, m, 0)).getUTCDate();
     const hol = new Set(d.holidays.map(h => h.date)); let cells = ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(x => `<div class="w">${x}</div>`).join('') + '<div></div>'.repeat(first);
     for (let i = 1; i <= dim; i++) {
       const ds = `${d.month}-${String(i).padStart(2, '0')}`, st = d.days[ds], wd = (first + i - 1) % 7; let cl = '';
       if (st) cl = 'c-' + st; else if (hol.has(ds)) cl = 'c-HOL'; else if (d.weekly_off.includes(wd) && ds <= d.today) cl = 'c-W'; else if (ds < d.today && ds >= d.joined_on) cl = '';
-      cells += `<div class="d ${ds === d.today ? 'today' : ''}"><span>${i}</span><i class="${cl}" ${cl ? '' : 'style="background:transparent"'}></i></div>`;
+      cells += `<div class="d tap ${ds === d.today ? 'today' : ''}" data-day="${ds}" role="button" tabindex="0" aria-label="Details for ${dmy(ds)}"><span>${i}</span><i class="${cl}" ${cl ? '' : 'style="background:transparent"'}></i></div>`;
     }
     const mx = Math.max(10, ...d.last7.map(x => x.hours || 0));
     shell('Dashboard', `<div class="me-tiles"><div><b style="color:#1F7A4D">${c.present}</b>Present</div><div><b style="color:#D92D20">${c.absent}</b>Absent</div><div><b style="color:#2563EB">${c.leave}</b>Leave</div><div><b style="color:#B34F00">${c.late}</b>Late</div></div>
@@ -178,6 +186,7 @@
       ${c.half || c.ot_hours ? `<div class="me-card"><div class="me-kv"><span>Half days</span><b>${c.half}</b></div><div class="me-kv"><span>Overtime hours</span><b>${c.ot_hours}</b></div></div>` : ''}
       <div class="me-card"><h3>Hours worked, last 7 days</h3><div class="me-bars">${d.last7.map(x => `<div><div class="v">${x.hours === null ? '' : x.hours.toFixed(1)}</div><div class="b" style="height:${x.hours ? Math.round(x.hours / mx * 88) : 2}px"></div>${Number(x.date.slice(8))}</div>`).join('')}</div></div>`);
     $('mp').onclick = () => shiftMonth(-1); $('mn').onclick = () => shiftMonth(1);
+    document.querySelectorAll('.me-cal [data-day]').forEach(el => { const go = () => showDay(el.dataset.day); el.onclick = go; el.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } }; });
   }
   async function shiftMonth(n) { const [y, m] = S.month.split('-').map(Number), t = new Date(Date.UTC(y, m - 1 + n, 1)); S.month = t.toISOString().slice(0, 7); spin(); try { await loadDash(); viewDash(); } catch (e) { if (!e.signedOut) toast(e.message, true); } }
 

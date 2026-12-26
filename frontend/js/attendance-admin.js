@@ -30,7 +30,7 @@ async function prLive() {
   main.innerHTML = prHead('Live attendance', 'Who has punched in from the app today. Punches fill the monthly grid by themselves.', `<input type="date" id="lv-date" value="${esc(date)}" max="${attToday()}"><button type="button" class="btn btn-outline btn-sm" id="lv-ref">Refresh</button>${d.counts.pending ? `<button type="button" class="btn btn-primary btn-sm" id="lv-req">Requests (${d.counts.pending})</button>` : ''}`) +
     `<div class="pr-stats">${tile('', 'Total', d.counts.total)}${tile('in', 'Working now', d.counts.in)}${tile('out', 'Finished', d.counts.out)}${tile('none', 'Not punched', d.counts.none, true)}${tile('late', 'Late', d.counts.late)}</div>
     <div class="pr-filters"><input type="search" id="lv-q" placeholder="Search name or ID" value="${esc(PR.liveQ || '')}"><select id="lv-site"><option value="">All sites</option>${sites.map(s => `<option ${s === PR.liveSite ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select><span class="pr-sum">Updates every minute</span></div>` +
-    (rows.length ? `<div class="table-wrap"><table class="pr-table"><thead><tr><th>ID</th><th>Name</th><th>Site</th><th>In</th><th>Out</th><th class="r">Hours</th><th>Status</th><th>Selfie</th></tr></thead><tbody>${rows.map(r => `<tr><td data-label="ID">${esc(r.emp_code)}</td><td data-label="Name"><b>${esc(r.name)}</b></td><td data-label="Site">${esc(r.site) || '–'}${r.in_distance !== null && r.in_distance !== undefined ? `<small style="display:block;color:#5B6678">${Math.round(r.in_distance)} m from site</small>` : ''}</td><td data-label="In">${attTime(r.in)}${r.offline ? ' <span class="pr-chip info" title="Sent later from an offline phone">offline</span>' : ''}</td><td data-label="Out">${attTime(r.out)}</td><td class="r" data-label="Hours">${attHrs(r.hours)}</td><td data-label="Status">${chip(r)}${r.marked ? ` <span class="pr-chip off">${esc(r.marked)}</span>` : ''}</td><td data-label="Selfie">${r.in_photo ? `<button type="button" class="btn btn-outline btn-sm" data-ph="${r.in_id}">In</button>` : ''}${r.out_photo ? ` <button type="button" class="btn btn-outline btn-sm" data-ph="${r.out_id}">Out</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="pr-empty">Nobody to show.</div>');
+    (rows.length ? `<div class="table-wrap"><table class="pr-table"><thead><tr><th>ID</th><th>Name</th><th>Site</th><th>In</th><th>Out</th><th class="r">Hours</th><th>Status</th><th>Selfie / Place</th></tr></thead><tbody>${rows.map(r => `<tr><td data-label="ID">${esc(r.emp_code)}</td><td data-label="Name"><b>${esc(r.name)}</b></td><td data-label="Site">${esc(r.site) || '–'}${r.in_distance !== null && r.in_distance !== undefined ? `<small style="display:block;color:#5B6678">${Math.round(r.in_distance)} m from site</small>` : ''}</td><td data-label="In">${attTime(r.in)}${r.offline ? ' <span class="pr-chip info" title="Sent later from an offline phone">offline</span>' : ''}</td><td data-label="Out">${attTime(r.out)}</td><td class="r" data-label="Hours">${attHrs(r.hours)}</td><td data-label="Status">${chip(r)}${r.marked ? ` <span class="pr-chip off">${esc(r.marked)}</span>` : ''}</td><td data-label="Selfie">${r.in_photo ? `<button type="button" class="btn btn-outline btn-sm" data-ph="${r.in_id}">In</button>` : ''}${r.out_photo ? ` <button type="button" class="btn btn-outline btn-sm" data-ph="${r.out_id}">Out</button>` : ''}${r.lat !== null && r.lat !== undefined ? ` <a class="btn btn-outline btn-sm" target="_blank" rel="noopener" href="https://www.google.com/maps?q=${encodeURIComponent(r.lat + ',' + r.lng)}">Map</a>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="pr-empty">Nobody to show.</div>');
   prQ('lv-date').addEventListener('change', e => { if (/^\d{4}-\d{2}-\d{2}$/.test(e.target.value)) { PR.liveDate = e.target.value; prLive(); } });
   prQ('lv-ref').addEventListener('click', prLive);
   const rq = prQ('lv-req'); if (rq) rq.addEventListener('click', () => prGo('attreq'));
@@ -61,7 +61,14 @@ async function prAttReq() {
   }));
 }
 
-/* ───── Payroll Configuration: Attendance rules + Site locations ───── */
+/* ───── Attendance Settings page: rules + site locations ───── */
+async function prAttSet() {
+  clearInterval(ATT_TIMER);
+  prQ('pr-main').innerHTML = prHead('Attendance settings', prCan('config') ? 'Rules for the employee attendance app. Only the Admin can change them.' : 'You can view these settings but not change them.') + '<div id="cf-att"><div class="pr-empty">Loading…</div></div>';
+  await prAttCfg();
+}
+
+/* ───── Attendance rules + Site locations (drawn into #cf-att) ───── */
 async function prAttCfg() {
   const host = prQ('cf-att'); if (!host) return;
   let ru, si; try { [ru, si] = await Promise.all([AttAPI.rules(), AttAPI.sites()]); } catch (e) { host.innerHTML = prSetup(e) || `<div class="card pr-card"><div class="pr-ct">Attendance app</div><div class="pr-empty pr-bad">${esc(prErr(e))}</div></div>`; return; }

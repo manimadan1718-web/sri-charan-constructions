@@ -188,6 +188,16 @@ router.get('/dashboard', async (req, res) => {
   } catch (e) { fail(res, e, 'GET /me/dashboard'); }
 });
 
+/* One day in detail: every punch with its time and place. */
+router.get('/day', async (req, res) => {
+  try {
+    const date = String(req.query.date || ''); if (!P.validDay(date)) return bad(res, 'Choose a valid date.');
+    const [rules, punches] = await Promise.all([A.loadRules(), S.punchesBetween(req.emp.id, date, date)]), r = A.dayResult(punches, rules);
+    const { data: att } = await supabase.from('payroll_attendance').select('status, ot_hours, note').eq('employee_id', req.emp.id).eq('att_date', date).maybeSingle();
+    res.json({ success: true, date, status: att ? att.status : null, note: att ? att.note || '' : '', ot_hours: att ? Number(att.ot_hours) || 0 : 0, hours: r.hours, late: r.late, punches: punches.map(p => ({ kind: p.kind, at: p.punched_at, site: p.site || '', lat: p.lat === undefined ? null : p.lat, lng: p.lng === undefined ? null : p.lng, accuracy_m: p.accuracy_m === undefined ? null : p.accuracy_m, distance_m: p.distance_m === undefined ? null : p.distance_m, offline: !!p.offline, note: p.note || '' })) });
+  } catch (e) { fail(res, e, 'GET /me/day'); }
+});
+
 /* ── requests ── */
 const KINDS = ['leave', 'regularise', 'permission', 'overtime'];
 router.get('/requests', async (req, res) => {
@@ -213,14 +223,13 @@ router.post('/requests', async (req, res) => {
       if (date_from > today) return bad(res, 'You can only fix a day that has passed.'); if (date_from < ago(14)) return bad(res, 'You can fix a missed punch from the last 14 days only.');
       const t = v => /^([01]\d|2[0-3]):[0-5]\d$/.test(String(v || '')); if (!t(b.in_time) || !t(b.out_time)) return bad(res, 'Enter the in time and out time (for example 08:00 and 17:30).');
       if (b.out_time <= b.in_time) return bad(res, 'The out time must be after the in time.');
+      if (date_from === today && b.out_time > A.istParts(Date.now()).time) return bad(res, 'The out time cannot be later than the time now.');
       row.in_time = b.in_time; row.out_time = b.out_time;
     }
     if (kind === 'permission' || kind === 'overtime') {
       const h = Number(b.hours); const max = kind === 'overtime' ? 12 : 8; if (!Number.isFinite(h) || h < 0.5 || h > max) return bad(res, `Hours must be from 0.5 to ${max}.`);
       row.hours = h; if (date_from < ago(14)) return bad(res, 'Choose a date from the last 14 days or later.');
     }
-    const { data: dup } = await supabase.from('attendance_requests').select('id').eq('employee_id', req.emp.id).eq('kind', kind).eq('date_from', row.date_from).eq('status', 'pending').maybeSingle();
-    if (dup) return bad(res, 'You already have a waiting request for that day.', 409);
     const { data, error } = await supabase.from('attendance_requests').insert(row).select().single();
     if (error) throw error;
     await logActivity(req, { category: 'payroll', action: 'request_sent', entityType: 'attendance', entityLabel: `${req.emp.emp_code} asked for ${kind} (${row.date_from})`, user: req.actor });

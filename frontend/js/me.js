@@ -3,7 +3,7 @@
   'use strict';
   const TK = 'scc_emp_token', DV = 'scc_emp_device', QK = 'scc_emp_queue';
   const root = document.getElementById('me-root');
-  const S = { tab: 'home', home: null, dash: null, month: null, reqs: null, slips: null, batha: null, bmonth: null, pos: null, posErr: '', offset: 0, team: null, busy: false };
+  const S = { tab: 'home', home: null, dash: null, month: null, reqs: null, slips: null, batha: null, bmonth: null, bview: 'month', bweek: null, breqs: [], pos: null, posErr: '', offset: 0, team: null, busy: false };
   const $ = id => document.getElementById(id);
   const esc = s => String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } }, del: k => { try { localStorage.removeItem(k); } catch { /* fine */ } } };
@@ -172,7 +172,16 @@
   }
 
   /* ── Batha (daily allowance): punch in / out with a photo; paid half or full by the hours worked ── */
-  async function loadBatha() { S.bmonth = S.bmonth || todayIST().slice(0, 7); S.batha = await api('GET', '/batha?month=' + S.bmonth); S.offset = new Date(S.batha.server_time).getTime() - Date.now(); }
+  const addDay = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
+  const monOf = d => addDay(d, -((new Date(d + 'T00:00:00Z').getUTCDay() + 6) % 7));
+  const shortD = d => `${Number(d.slice(8, 10))} ${MONTHS[Number(d.slice(5, 7)) - 1].slice(0, 3)}`;
+  async function loadBatha() {
+    S.bmonth = S.bmonth || todayIST().slice(0, 7);
+    if (S.bview === 'week') S.bweek = S.bweek || monOf(todayIST());
+    S.batha = await api('GET', S.bview === 'week' ? `/batha?from=${S.bweek}&to=${addDay(S.bweek, 6)}` : '/batha?month=' + S.bmonth);
+    S.offset = new Date(S.batha.server_time).getTime() - Date.now();
+    try { S.breqs = (await api('GET', '/batha/requests')).data; } catch (e) { if (e.signedOut) throw e; S.breqs = []; }
+  }
   const inr = n => '\u20B9' + (Number(n) || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
   const BWORD = { none: 'No batha', half: 'Half batha', full: 'Full batha' };
   function viewBatha() {
@@ -186,14 +195,32 @@
       <button class="me-punch ${cls}" id="bt-punch" ${st === 'done' ? 'disabled' : ''}><span>${st === 'in' ? '&#9726;' : '&#9757;'}</span>${label}</button>
       <div class="me-3"><div>In<b>${b.in_at ? hm(b.in_at) : '--:--'}</b></div><div>Out<b>${b.out_at ? hm(b.out_at) : '--:--'}</b></div><div>Hours<b>${hrs(live)}</b></div></div>${result}
       ${r.photo_required ? '<p class="me-hint">A photo is taken as proof with each batha punch.</p>' : ''}
-      <div class="me-card"><div class="me-cal-h"><button type="button" id="bp" aria-label="Earlier month">&lsaquo;</button><span>${MONTHS[m - 1]} ${y}</span><button type="button" id="bn" aria-label="Later month">&rsaquo;</button></div>
+      <div class="me-card"><div class="me-acts" style="margin:0 0 10px"><button type="button" class="me-btn sm ${S.bview === 'week' ? 'pri' : ''}" data-bv="week">Week</button><button type="button" class="me-btn sm ${S.bview === 'month' ? 'pri' : ''}" data-bv="month">Month</button></div>
+        <div class="me-cal-h"><button type="button" id="bp" aria-label="Earlier">&lsaquo;</button><span>${S.bview === 'week' ? `${shortD(b.range.from)} to ${shortD(b.range.to)}` : `${MONTHS[m - 1]} ${y}`}</span><button type="button" id="bn" aria-label="Later">&rsaquo;</button></div>
         <div class="me-tiles" style="margin:6px 0 0"><div><b>${b.totals.half}</b>Half</div><div><b>${b.totals.full}</b>Full</div><div><b style="color:#1F7A4D">${inr(b.totals.amount)}</b>Total</div></div></div>
-      ${rows ? `<div class="me-card">${rows}</div>` : '<p class="me-hint" style="text-align:center">No batha recorded in this month.</p>'}`);
+      ${b.totals.half + b.totals.full > 0 ? '<button type="button" class="me-btn full" id="bt-slip" style="margin-top:10px">Download batha slip (PDF)</button>' : ''}
+      ${rows ? `<div class="me-card">${rows}</div>` : `<p class="me-hint" style="text-align:center">No batha recorded in this ${S.bview}.</p>`}
+      ${r.allow_missed_punch ? '<button type="button" class="me-btn full" id="bt-miss" style="margin-top:6px">Missed a batha punch? Ask Admin</button>' : ''}
+      ${S.breqs.length ? `<div class="me-card" style="margin-top:12px"><h3>My batha requests</h3>${S.breqs.map(q => `<div class="me-row"><div>${dmy(q.date)} &middot; ${q.in_time} to ${q.out_time}<small>${esc(q.reason)}${q.decision_note ? ' &middot; ' + esc(q.decided_by) + ': ' + esc(q.decision_note) : ''}</small></div><div style="text-align:right"><span class="me-chip ${q.status === 'approved' ? 'ok' : q.status === 'rejected' ? 'bad' : ''}">${({ pending: 'Waiting', approved: 'Approved', rejected: 'Refused', cancelled: 'Withdrawn' })[q.status]}</span>${q.status === 'pending' ? `<button type="button" class="me-link" data-bc="${esc(q.id)}" style="display:block;margin-left:auto">Withdraw</button>` : ''}</div></div>`).join('')}</div>` : ''}`);
     tickClock(); if (!clockT) clockT = setInterval(tickClock, 1000);
     $('bt-punch').onclick = () => { if (st !== 'done') bathaFlow(st === 'out' ? 'in' : 'out'); };
     $('bp').onclick = () => shiftBatha(-1); $('bn').onclick = () => shiftBatha(1);
+    root.querySelectorAll('[data-bv]').forEach(x => { x.onclick = async () => { S.bview = x.dataset.bv; spin(); try { await loadBatha(); viewBatha(); } catch (e) { if (!e.signedOut) toast(e.message, true); } }; });
+    const sl = $('bt-slip'); if (sl) sl.onclick = async () => { sl.disabled = true; try { const { from, to } = b.range, res = await api('GET', `/batha/slip.pdf?from=${from}&to=${to}`, null, true), blob = await res.blob(), a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `Batha-${from}-to-${to}.pdf`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000); } catch (e) { if (!e.signedOut) toast(e.message, true); } sl.disabled = false; };
+    const ms = $('bt-miss'); if (ms) ms.onclick = bathaMissForm;
+    root.querySelectorAll('[data-bc]').forEach(x => { x.onclick = async () => { x.disabled = true; try { await api('POST', `/batha/requests/${x.dataset.bc}/cancel`); toast('Request withdrawn.'); loadTab(); } catch (e) { if (!e.signedOut) { toast(e.message, true); x.disabled = false; } } }; });
   }
-  async function shiftBatha(n) { const [y, m] = S.bmonth.split('-').map(Number); S.bmonth = new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7); spin(); try { await loadBatha(); viewBatha(); } catch (e) { if (!e.signedOut) toast(e.message, true); } }
+  function bathaMissForm() {
+    const td = todayIST(), f = (id, label, input) => `<div class="me-field"><label for="${id}">${label}</label>${input}</div>`, back = S.batha.rules.request_days_back;
+    const d = dialog(`<h2>Missed batha punch</h2><p style="margin:0 0 10px;color:#5B6678;font-size:14px">Tell the Admin when you started and finished batha. You can ask for up to ${back} day${back === 1 ? '' : 's'} back.</p>${f('bm-d', 'Date', `<input id="bm-d" type="date" value="${td}" max="${td}" min="${addDay(td, -back)}">`)}${f('bm-in', 'In time', '<input id="bm-in" type="time" value="08:00">')}${f('bm-out', 'Out time', '<input id="bm-out" type="time" value="17:00">')}${f('bm-why', 'Reason', '<textarea id="bm-why" maxlength="200" placeholder="Write a short reason"></textarea>')}<div class="me-err" id="bm-err" role="alert"></div><div class="me-acts"><button type="button" class="me-btn" id="bm-no">Close</button><button type="button" class="me-btn pri" id="bm-ok">Send to Admin</button></div>`);
+    d.el.querySelector('#bm-no').onclick = d.close;
+    d.el.querySelector('#bm-ok').onclick = async () => {
+      const v = id => d.el.querySelector('#' + id).value, b = d.el.querySelector('#bm-ok'), er = d.el.querySelector('#bm-err'); er.textContent = ''; b.disabled = true;
+      try { await api('POST', '/batha/requests', { date: v('bm-d'), in_time: v('bm-in'), out_time: v('bm-out'), reason: v('bm-why') }); d.close(); toast('Request sent to Admin.'); loadTab(); }
+      catch (e) { if (!e.signedOut) { er.textContent = e.message; b.disabled = false; } }
+    };
+  }
+  async function shiftBatha(n) { if (S.bview === 'week') S.bweek = addDay(S.bweek, 7 * n); else { const [y, m] = S.bmonth.split('-').map(Number); S.bmonth = new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7); } spin(); try { await loadBatha(); viewBatha(); } catch (e) { if (!e.signedOut) toast(e.message, true); } }
   function bathaFlow(kind) {
     const b = S.batha, word = kind === 'in' ? 'in' : 'out';
     const go = photo => {

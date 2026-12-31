@@ -175,7 +175,7 @@ router.post('/punch', async (req, res) => {
 });
 
 /* ── Batha (daily allowance): punch in / out with a photo, paid half or full by the hours worked ── */
-const BATHA_SETUP = 'Batha needs a one-time database update. Run run-in-supabase-25-batha.sql in Supabase > SQL Editor, then try again.';
+const BATHA_SETUP = 'Batha needs a one-time database update. Run run-in-supabase-25-batha.sql (and run-in-supabase-26-batha-requests.sql) in Supabase > SQL Editor, then try again.';
 const isBathaSetup = e => !!e && /(batha_)/i.test(String(e.message || '')) && (/(schema cache|does not exist|relation|column)/i.test(String(e.message || '')) || ['PGRST200', 'PGRST204', 'PGRST205', '42P01', '42703'].includes(e.code));
 const failB = (res, e, where) => (e && e.user ? bad(res, e.message) : isBathaSetup(e) ? res.status(503).json({ error: BATHA_SETUP, setup_required: true }) : serverError(res, e, where));
 async function bathaVisible(emp) {
@@ -185,7 +185,10 @@ const OPEN_MAX_MS = 20 * 3600000;
 router.get('/batha', async (req, res) => {
   try {
     const emp = req.emp, rules = await B.loadBatha(), now = Date.now(), today = A.istParts(now).date, yday = A.istParts(now - 86400000).date;
-    const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(req.query.month || '')) ? String(req.query.month) : today.slice(0, 7), from = P.dayOf(month, 1), to = P.dayOf(month, P.daysInMonth(month));
+    const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(req.query.month || '')) ? String(req.query.month) : today.slice(0, 7);
+    let from = P.dayOf(month, 1), to = P.dayOf(month, P.daysInMonth(month));
+    const qf = String(req.query.from || ''), qt = String(req.query.to || '');      // a week (or any short period) instead of a month
+    if (P.validDay(qf) && P.validDay(qt) && qt >= qf && B.addDays(qf, 62) >= qt) { from = qf; to = qt; }
     const [recent, mp, md] = await Promise.all([B.punchesBetween(emp.id, yday, today), B.punchesBetween(emp.id, from, to), B.daysBetween(emp.id, from, to)]);
     const by = {}; recent.forEach(p => { (by[p.batha_date] = by[p.batha_date] || []).push(p); });
     let open = null; [yday, today].forEach(d => { const s = B.sessionOf(by[d] || []); if (s.open && now - new Date(s.first.punched_at).getTime() < OPEN_MAX_MS) open = { date: d, since: s.first.punched_at }; });
@@ -195,9 +198,9 @@ router.get('/batha', async (req, res) => {
     const tot = { half: 0, full: 0, hours: 0, amount: 0 }; days.forEach(d => { if (d.status === 'half') tot.half++; if (d.status === 'full') tot.full++; tot.hours += d.hours; tot.amount += d.amount; });
     tot.hours = Math.round(tot.hours * 100) / 100; tot.amount = Math.round(tot.amount * 100) / 100;
     res.json({ success: true, today, server_time: new Date(now).toISOString(), month,
-      rules: { enabled: rules.enabled, photo_required: rules.photo_required, location_required: rules.location_required, min_hours: rules.min_hours, half_up_to_hours: rules.half_up_to_hours, full_day_hours: rules.full_day_hours },
+      rules: { enabled: rules.enabled, photo_required: rules.photo_required, location_required: rules.location_required, min_hours: rules.min_hours, half_up_to_hours: rules.half_up_to_hours, full_day_hours: rules.full_day_hours, allow_missed_punch: rules.allow_missed_punch, request_days_back: rules.request_days_back },
       rates: { half: Number(emp.batha_half) || 0, full: Number(emp.batha_full) || 0 },
-      state: open ? 'in' : ts.last ? 'done' : 'out', open, in_at: ts.first ? ts.first.punched_at : (open ? open.since : null), out_at: ts.last ? ts.last.punched_at : null,
+      range: { from, to }, state: open ? 'in' : ts.last ? 'done' : 'out', open, in_at: ts.first ? ts.first.punched_at : (open ? open.since : null), out_at: ts.last ? ts.last.punched_at : null,
       today_day: td ? { hours: Number(td.hours) || 0, status: td.status, amount: Number(td.amount) || 0 } : null, days, totals: tot });
   } catch (e) { failB(res, e, 'GET /me/batha'); }
 });
@@ -237,6 +240,52 @@ router.post('/batha/punch', async (req, res) => {
     await logActivity(req, { category: 'payroll', action: kind === 'in' ? 'batha_in' : 'batha_out', entityType: 'batha', entityLabel: `${emp.emp_code} batha ${kind}${site ? ' at ' + site : ''}`, user: req.actor });
     res.json({ success: true, kind, at: row.punched_at, site, date, hours: sync.row ? Number(sync.row.hours) : null, status: sync.row ? sync.row.status : null, amount: sync.row ? Number(sync.row.amount) : null });
   } catch (e) { failB(res, e, 'POST /me/batha/punch'); }
+});
+
+router.get('/batha/slip.pdf', async (req, res) => {
+  try {
+    const from = String(req.query.from || ''), to = String(req.query.to || '');
+    if (!P.validDay(from) || !P.validDay(to) || to < from || B.addDays(from, 62) < to) return bad(res, 'Choose a week or a month.');
+    const slips = await B.slipsFor({ from, to, employee_id: req.emp.id }); if (!slips.length) return bad(res, 'There is no batha in that period yet.', 404);
+    const cfg = await S.payrollConfig(), pdf = await require('../utils/bathaSlip').build(slips, cfg.company_name || 'Sri Charan Constructions');
+    res.setHeader('Content-Type', 'application/pdf'); res.setHeader('Content-Disposition', `attachment; filename="Batha-${req.emp.emp_code}-${from}-to-${to}.pdf"`); res.send(pdf);
+  } catch (e) { failB(res, e, 'GET /me/batha/slip.pdf'); }
+});
+const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+router.get('/batha/requests', async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('batha_requests').select('*').eq('employee_id', req.emp.id).order('created_at', { ascending: false }).limit(40); if (error) throw error;
+    res.json({ success: true, data: (data || []).map(r => ({ id: r.id, status: r.status, date: String(r.batha_date).slice(0, 10), in_time: r.in_time, out_time: r.out_time, reason: r.reason, decision_note: r.decision_note || '', decided_by: r.decided_by || '' })) });
+  } catch (e) { failB(res, e, 'GET /me/batha/requests'); }
+});
+router.post('/batha/requests', async (req, res) => {
+  try {
+    const b = req.body || {}, rules = await B.loadBatha(), emp = req.emp, today = A.istParts(Date.now()).date, nowTime = A.istParts(Date.now()).time;
+    if (!rules.enabled || !B.hasRates(emp)) return bad(res, 'Batha is not available for you.', 403);
+    if (!rules.allow_missed_punch) return bad(res, 'Missed punch requests are switched off. Please ask the Admin.', 403);
+    const date = String(b.date || ''), inT = String(b.in_time || ''), outT = String(b.out_time || ''), reason = String(b.reason || '').trim().slice(0, 200);
+    if (!P.validDay(date) || date > today) return bad(res, 'Choose a date that is today or earlier.');
+    if (date < B.addDays(today, -rules.request_days_back)) return bad(res, `You can ask for a missed punch up to ${rules.request_days_back} days back.`);
+    if (!HHMM.test(inT) || !HHMM.test(outT)) return bad(res, 'Enter the in time and the out time.');
+    if (date === today && (inT > nowTime || (outT > inT && outT > nowTime))) return bad(res, 'The time cannot be later than the time now.');
+    if (inT === outT) return bad(res, 'The in time and out time cannot be the same.');
+    if (reason.length < 3) return bad(res, 'Write a short reason (at least 3 letters).');
+    const { data: live, error: le } = await supabase.from('batha_requests').select('id, status').eq('employee_id', emp.id).eq('batha_date', date).in('status', ['pending', 'approved']).limit(1); if (le) throw le;
+    if (live && live.length) return bad(res, live[0].status === 'pending' ? 'You already have a request for that date waiting for the Admin. Withdraw it first to send a new one.' : 'A request for that date was already approved. Ask the Admin to cancel it first.', 409);
+    const s = B.sessionOf(await B.punchesBetween(emp.id, date, date)); if (s.first && s.last) return bad(res, 'That day already has a complete batha punch.', 409);
+    const { data, error } = await supabase.from('batha_requests').insert({ employee_id: emp.id, batha_date: date, in_time: inT, out_time: outT, reason, status: 'pending', decision_note: '' }).select().single(); if (error) throw error;
+    await logActivity(req, { category: 'payroll', action: 'batha_request', entityType: 'batha', entityLabel: `${emp.emp_code} missed batha punch ${date} ${inT}-${outT}`, user: req.actor });
+    res.json({ success: true, id: data.id });
+  } catch (e) { failB(res, e, 'POST /me/batha/requests'); }
+});
+router.post('/batha/requests/:id/cancel', async (req, res) => {
+  try {
+    if (!ID_RE.test(req.params.id)) return bad(res, 'Request not found.', 404);
+    const { data: r, error } = await supabase.from('batha_requests').select('id, status').eq('id', req.params.id).eq('employee_id', req.emp.id).maybeSingle(); if (error) throw error;
+    if (!r) return bad(res, 'Request not found.', 404); if (r.status !== 'pending') return bad(res, 'Only a request that is waiting can be withdrawn.', 409);
+    const { error: ue } = await supabase.from('batha_requests').update({ status: 'cancelled', decided_by: 'Employee', decided_at: new Date().toISOString() }).eq('id', r.id); if (ue) throw ue;
+    res.json({ success: true });
+  } catch (e) { failB(res, e, 'POST /me/batha/requests/cancel'); }
 });
 
 router.get('/dashboard', async (req, res) => {

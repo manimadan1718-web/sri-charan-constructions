@@ -3,7 +3,7 @@
   'use strict';
   const TK = 'scc_emp_token', DV = 'scc_emp_device', QK = 'scc_emp_queue';
   const root = document.getElementById('me-root');
-  const S = { tab: 'home', home: null, dash: null, month: null, reqs: null, slips: null, pos: null, posErr: '', offset: 0, team: null, busy: false };
+  const S = { tab: 'home', home: null, dash: null, month: null, reqs: null, slips: null, batha: null, bmonth: null, pos: null, posErr: '', offset: 0, team: null, busy: false };
   const $ = id => document.getElementById(id);
   const esc = s => String(s === null || s === undefined ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch { /* private mode */ } }, del: k => { try { localStorage.removeItem(k); } catch { /* fine */ } } };
@@ -71,11 +71,12 @@
   }
 
   /* ── shell ── */
-  const TABS = [['home', '&#8962;', 'Home'], ['dash', '&#9638;', 'Dashboard'], ['req', '&#9776;', 'Requests'], ['me', '&#9787;', 'Profile']];
+  const TABS_ALL = [['home', '&#8962;', 'Home'], ['batha', '&#8377;', 'Batha'], ['dash', '&#9638;', 'Dashboard'], ['req', '&#9776;', 'Requests'], ['me', '&#9787;', 'Profile']];
+  const tabs = () => TABS_ALL.filter(t => t[0] !== 'batha' || (S.home && S.home.batha));
   function shell(title, inner) {
     const av = esc(((S.home && S.home.employee.name) || '?').trim().charAt(0).toUpperCase());
     root.innerHTML = `<header class="me-head"><span>${esc(title)}</span><span class="me-av">${av}</span></header><main class="me-main" id="me-main">${inner}</main>
-      <nav class="me-nav" aria-label="Main">${TABS.map(([k, ic, t]) => `<button type="button" data-tab="${k}" class="${S.tab === k ? 'on' : ''}"><b>${ic}</b>${t}${k === 'req' && S.home && S.home.team && S.team && S.team.pending ? `<span class="dot">${S.team.pending}</span>` : ''}</button>`).join('')}</nav>`;
+      <nav class="me-nav" aria-label="Main">${tabs().map(([k, ic, t]) => `<button type="button" data-tab="${k}" class="${S.tab === k ? 'on' : ''}"><b>${ic}</b>${t}${k === 'req' && S.home && S.home.team && S.team && S.team.pending ? `<span class="dot">${S.team.pending}</span>` : ''}</button>`).join('')}</nav>`;
     root.querySelectorAll('[data-tab]').forEach(b => { b.onclick = () => { S.tab = b.dataset.tab; loadTab(); }; });
   }
   const spin = () => { const m = $('me-main'); if (m) m.innerHTML = '<div class="me-spin">Loading...</div>'; };
@@ -87,8 +88,8 @@
   async function loadTab(quiet) {
     try {
       if (S.tab === 'home') { if (!quiet || !S.home) await loadHome(); else await loadHome(); return viewHome(); }
-      shell(({ dash: 'Dashboard', req: 'Requests', me: 'Profile' })[S.tab], ''); spin();
-      if (S.tab === 'dash') { await loadDash(); viewDash(); } else if (S.tab === 'req') { await loadReqs(); viewReqs(); } else viewProfile();
+      shell(({ dash: 'Dashboard', req: 'Requests', me: 'Profile', batha: 'Batha' })[S.tab], ''); spin();
+      if (S.tab === 'batha') { await loadBatha(); viewBatha(); } else if (S.tab === 'dash') { await loadDash(); viewDash(); } else if (S.tab === 'req') { await loadReqs(); viewReqs(); } else viewProfile();
     } catch (e) { if (!e.signedOut) { const m = $('me-main'); if (m) m.innerHTML = `<div class="me-card"><div class="me-err">${esc(e.message)}</div><button class="me-btn full" id="retry">Try again</button></div>`; const r = $('retry'); if (r) r.onclick = () => loadTab(); else toast(e.message, true); } }
   }
 
@@ -164,6 +165,54 @@
     const pick = () => {
       if (!h.rules.selfie_required) return go(null);
       const f = document.createElement('input'); f.type = 'file'; f.accept = 'image/*'; f.setAttribute('capture', 'user'); f.style.display = 'none'; document.body.appendChild(f);
+      f.onchange = async () => { const file = f.files && f.files[0]; f.remove(); if (!file) return; try { go(await shrink(file)); } catch (e) { toast(e.message, true); } };
+      f.click();
+    };
+    pick();
+  }
+
+  /* ── Batha (daily allowance): punch in / out with a photo; paid half or full by the hours worked ── */
+  async function loadBatha() { S.bmonth = S.bmonth || todayIST().slice(0, 7); S.batha = await api('GET', '/batha?month=' + S.bmonth); S.offset = new Date(S.batha.server_time).getTime() - Date.now(); }
+  const inr = n => '\u20B9' + (Number(n) || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+  const BWORD = { none: 'No batha', half: 'Half batha', full: 'Full batha' };
+  function viewBatha() {
+    const b = S.batha, r = b.rules, st = b.state, [y, m] = b.month.split('-').map(Number);
+    const label = st === 'out' ? 'Start batha (punch in)' : st === 'in' ? 'Finish batha (punch out)' : 'Batha done today', cls = st === 'in' ? 'out' : st === 'done' ? 'done' : '';
+    const live = st === 'in' && b.in_at ? Math.max(0, (Date.now() + S.offset - new Date(b.in_at).getTime()) / 3600000) : (b.today_day ? b.today_day.hours : 0);
+    const result = b.today_day ? `<div class="me-bres ${b.today_day.status}"><b>${BWORD[b.today_day.status]}${b.today_day.amount ? ' &middot; ' + inr(b.today_day.amount) : ''}</b><small>for ${hrs(b.today_day.hours)} worked today</small></div>` : '';
+    const rows = b.days.map(d => `<div class="me-row"><div><b>${dmy(d.date)}</b><small>${d.in ? hm(d.in) : '--:--'} to ${d.out ? hm(d.out) : '--:--'} &middot; ${hrs(d.hours)}${d.site ? ' &middot; ' + esc(d.site) : ''}${d.by_admin ? ' &middot; set by Admin' : ''}</small></div><div style="text-align:right"><span class="me-bs ${d.status}">${BWORD[d.status]}</span><small style="display:block">${d.amount ? inr(d.amount) : ''}</small></div></div>`).join('');
+    shell('Batha', `<div class="me-hello">Daily allowance<b>Batha</b></div><div class="me-clock" id="me-clock"></div>
+      <div class="me-bnote">Up to <b>${r.half_up_to_hours} h</b> = Half batha <b>${inr(b.rates.half)}</b> &middot; More than ${r.half_up_to_hours} h = Full batha <b>${inr(b.rates.full)}</b>${r.min_hours > 0 ? `<br>Less than ${r.min_hours} h = no batha` : ''}</div>
+      <button class="me-punch ${cls}" id="bt-punch" ${st === 'done' ? 'disabled' : ''}><span>${st === 'in' ? '&#9726;' : '&#9757;'}</span>${label}</button>
+      <div class="me-3"><div>In<b>${b.in_at ? hm(b.in_at) : '--:--'}</b></div><div>Out<b>${b.out_at ? hm(b.out_at) : '--:--'}</b></div><div>Hours<b>${hrs(live)}</b></div></div>${result}
+      ${r.photo_required ? '<p class="me-hint">A photo is taken as proof with each batha punch.</p>' : ''}
+      <div class="me-card"><div class="me-cal-h"><button type="button" id="bp" aria-label="Earlier month">&lsaquo;</button><span>${MONTHS[m - 1]} ${y}</span><button type="button" id="bn" aria-label="Later month">&rsaquo;</button></div>
+        <div class="me-tiles" style="margin:6px 0 0"><div><b>${b.totals.half}</b>Half</div><div><b>${b.totals.full}</b>Full</div><div><b style="color:#1F7A4D">${inr(b.totals.amount)}</b>Total</div></div></div>
+      ${rows ? `<div class="me-card">${rows}</div>` : '<p class="me-hint" style="text-align:center">No batha recorded in this month.</p>'}`);
+    tickClock(); if (!clockT) clockT = setInterval(tickClock, 1000);
+    $('bt-punch').onclick = () => { if (st !== 'done') bathaFlow(st === 'out' ? 'in' : 'out'); };
+    $('bp').onclick = () => shiftBatha(-1); $('bn').onclick = () => shiftBatha(1);
+  }
+  async function shiftBatha(n) { const [y, m] = S.bmonth.split('-').map(Number); S.bmonth = new Date(Date.UTC(y, m - 1 + n, 1)).toISOString().slice(0, 7); spin(); try { await loadBatha(); viewBatha(); } catch (e) { if (!e.signedOut) toast(e.message, true); } }
+  function bathaFlow(kind) {
+    const b = S.batha, word = kind === 'in' ? 'in' : 'out';
+    const go = photo => {
+      const d = dialog(`<h2>Batha punch ${word}</h2>${photo ? `<img class="me-prev" src="${photo}" alt="Your photo">` : ''}<p style="margin:0 0 12px;color:#5B6678;font-size:14px">${istNow().toISOString().slice(11, 16)} IST &middot; ${esc(S.home.employee.name)}</p><div class="me-err" id="bf-err" role="alert"></div>
+        <div class="me-acts">${photo ? '<button class="me-btn" id="bf-re" type="button">Retake</button>' : '<button class="me-btn" id="bf-no" type="button">Cancel</button>'}<button class="me-btn ${kind === 'in' ? 'ok' : 'no'}" id="bf-ok" type="button" style="${kind === 'in' ? '' : 'background:#D92D20;color:#fff;border-color:#D92D20'}">Confirm punch ${word}</button></div>`);
+      const re = d.el.querySelector('#bf-re'), no = d.el.querySelector('#bf-no'); if (re) re.onclick = () => { d.close(); pick(); }; if (no) no.onclick = d.close;
+      d.el.querySelector('#bf-ok').onclick = async () => {
+        const btn = d.el.querySelector('#bf-ok'), er = d.el.querySelector('#bf-err'); btn.disabled = true; btn.textContent = 'Getting your location...'; er.textContent = '';
+        let pos = null; try { pos = await getPos(); } catch (e) { if (b.rules.location_required) { er.textContent = e.message; btn.disabled = false; btn.textContent = `Confirm punch ${word}`; return; } }
+        btn.textContent = 'Sending...';
+        try {
+          const r = await api('POST', '/batha/punch', { kind, device_id: device(), client_id: uuid(), photo: photo || undefined, lat: pos ? pos.lat : undefined, lng: pos ? pos.lng : undefined, accuracy: pos ? pos.acc : undefined });
+          d.close(); toast(kind === 'out' && r.status ? `${BWORD[r.status]}${r.amount ? ' ' + inr(r.amount) : ''} saved for ${hrs(r.hours)}.` : `Batha started at ${hm(r.at)}.`); S.home.batha = true; loadTab();
+        } catch (e) { if (!e.signedOut) { er.textContent = e.offline ? 'No network. Batha needs a network connection. Please try again when it returns.' : e.message; btn.disabled = false; btn.textContent = `Confirm punch ${word}`; } }
+      };
+    };
+    const pick = () => {
+      if (!b.rules.photo_required) return go(null);
+      const f = document.createElement('input'); f.type = 'file'; f.accept = 'image/*'; f.setAttribute('capture', 'environment'); f.style.display = 'none'; document.body.appendChild(f);
       f.onchange = async () => { const file = f.files && f.files[0]; f.remove(); if (!file) return; try { go(await shrink(file)); } catch (e) { toast(e.message, true); } };
       f.click();
     };

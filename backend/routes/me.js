@@ -23,6 +23,7 @@ const { serverError } = require('../utils/http');
 const { detectImage, BUCKET, ensureBucket } = require('../utils/photos');
 const P = require('../utils/payroll');
 const A = require('../utils/attendance');
+const B = require('../utils/batha');
 const S = require('../utils/attendanceStore');
 
 const bad = (res, msg, code = 400) => res.status(code).json({ error: msg });
@@ -117,7 +118,7 @@ router.get('/home', async (req, res) => {
       state: day.open ? 'in' : day.last ? 'done' : 'out', hours: day.hours, late: day.late, status: day.status,
       rules: { selfie_required: rules.selfie_required, geofence_on: rules.geofence_on, device_lock: rules.device_lock, late_after: A.lateLimit(rules), offline_allowed: rules.offline_allowed, muster_days_back: rules.muster_days_back, allow_muster: rules.allow_muster, min_password_length: rules.min_password_length, allow: { leave: rules.allow_leave, regularise: rules.allow_regularise, permission: rules.allow_permission, overtime: rules.allow_overtime } },
       sites: sites.filter(s => s.lat !== null && s.lat !== undefined).map(s => ({ name: s.name, lat: Number(s.lat), lng: Number(s.lng), radius_m: Number(s.radius_m) || rules.radius_m })),
-      team: !!scope });
+      team: !!scope, batha: await bathaVisible(req.emp) });
   } catch (e) { fail(res, e, 'GET /me/home'); }
 });
 
@@ -171,6 +172,71 @@ router.post('/punch', async (req, res) => {
     await logActivity(req, { category: 'payroll', action: kind === 'in' ? 'punch_in' : 'punch_out', entityType: 'attendance', entityLabel: `${emp.emp_code} punched ${kind}${site ? ' at ' + site : ''}${offline ? ' (sent later)' : ''}`, user: req.actor });
     res.json({ success: true, kind, at: row.punched_at, site, distance_m: dist, status: sync.result.status, hours: sync.result.hours, late: sync.result.late });
   } catch (e) { fail(res, e, 'POST /me/punch'); }
+});
+
+/* ── Batha (daily allowance): punch in / out with a photo, paid half or full by the hours worked ── */
+const BATHA_SETUP = 'Batha needs a one-time database update. Run run-in-supabase-25-batha.sql in Supabase > SQL Editor, then try again.';
+const isBathaSetup = e => !!e && /(batha_)/i.test(String(e.message || '')) && (/(schema cache|does not exist|relation|column)/i.test(String(e.message || '')) || ['PGRST200', 'PGRST204', 'PGRST205', '42P01', '42703'].includes(e.code));
+const failB = (res, e, where) => (e && e.user ? bad(res, e.message) : isBathaSetup(e) ? res.status(503).json({ error: BATHA_SETUP, setup_required: true }) : serverError(res, e, where));
+async function bathaVisible(emp) {
+  try { const r = await B.loadBatha(); return !!r.enabled && B.hasRates(emp); } catch { return false; }
+}
+const OPEN_MAX_MS = 20 * 3600000;
+router.get('/batha', async (req, res) => {
+  try {
+    const emp = req.emp, rules = await B.loadBatha(), now = Date.now(), today = A.istParts(now).date, yday = A.istParts(now - 86400000).date;
+    const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(req.query.month || '')) ? String(req.query.month) : today.slice(0, 7), from = P.dayOf(month, 1), to = P.dayOf(month, P.daysInMonth(month));
+    const [recent, mp, md] = await Promise.all([B.punchesBetween(emp.id, yday, today), B.punchesBetween(emp.id, from, to), B.daysBetween(emp.id, from, to)]);
+    const by = {}; recent.forEach(p => { (by[p.batha_date] = by[p.batha_date] || []).push(p); });
+    let open = null; [yday, today].forEach(d => { const s = B.sessionOf(by[d] || []); if (s.open && now - new Date(s.first.punched_at).getTime() < OPEN_MAX_MS) open = { date: d, since: s.first.punched_at }; });
+    const ts = B.sessionOf(by[today] || []), td = md.find(x => String(x.batha_date).slice(0, 10) === today) || null;
+    const pm = {}; mp.forEach(p => { (pm[p.batha_date] = pm[p.batha_date] || []).push(p); });
+    const days = md.map(x => { const d = String(x.batha_date).slice(0, 10), s = B.sessionOf(pm[d] || []); return { date: d, hours: Number(x.hours) || 0, status: x.status, amount: Number(x.amount) || 0, in: s.first ? s.first.punched_at : null, out: s.last ? s.last.punched_at : null, site: x.site || '', by_admin: x.source === 'admin' }; }).sort((a, b) => (a.date < b.date ? 1 : -1));
+    const tot = { half: 0, full: 0, hours: 0, amount: 0 }; days.forEach(d => { if (d.status === 'half') tot.half++; if (d.status === 'full') tot.full++; tot.hours += d.hours; tot.amount += d.amount; });
+    tot.hours = Math.round(tot.hours * 100) / 100; tot.amount = Math.round(tot.amount * 100) / 100;
+    res.json({ success: true, today, server_time: new Date(now).toISOString(), month,
+      rules: { enabled: rules.enabled, photo_required: rules.photo_required, location_required: rules.location_required, min_hours: rules.min_hours, half_up_to_hours: rules.half_up_to_hours, full_day_hours: rules.full_day_hours },
+      rates: { half: Number(emp.batha_half) || 0, full: Number(emp.batha_full) || 0 },
+      state: open ? 'in' : ts.last ? 'done' : 'out', open, in_at: ts.first ? ts.first.punched_at : (open ? open.since : null), out_at: ts.last ? ts.last.punched_at : null,
+      today_day: td ? { hours: Number(td.hours) || 0, status: td.status, amount: Number(td.amount) || 0 } : null, days, totals: tot });
+  } catch (e) { failB(res, e, 'GET /me/batha'); }
+});
+router.post('/batha/punch', async (req, res) => {
+  try {
+    const b = req.body || {}, emp = req.emp, rules = await B.loadBatha(), att = await A.loadRules();
+    if (!rules.enabled) return bad(res, 'Batha is switched off. Please ask the Admin.', 403);
+    if (!B.hasRates(emp)) return bad(res, 'No batha amount has been set for you yet. Please ask the Admin.', 403);
+    const kind = b.kind; if (kind !== 'in' && kind !== 'out') return bad(res, 'Choose punch in or punch out.');
+    const device = String(b.device_id || '').slice(0, 64); if (!/^[0-9a-zA-Z-]{8,64}$/.test(device)) return bad(res, 'This phone could not be identified. Please reload the page.');
+    const clientId = b.client_id ? String(b.client_id).slice(0, 64) : null; if (clientId && !ID_RE.test(clientId)) return bad(res, 'Invalid request.');
+    if (clientId) { const { data: dup } = await supabase.from('batha_punches').select('id, kind, punched_at').eq('client_id', clientId).maybeSingle(); if (dup) return res.json({ success: true, duplicate: true, kind: dup.kind, at: dup.punched_at }); }
+    if (att.device_lock && emp.device_id && emp.device_id !== device) return bad(res, 'This is not your registered phone. Ask the Admin to allow your new phone.', 403);
+    const lat = Number(b.lat), lng = Number(b.lng), hasLoc = Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && b.lat !== null && b.lat !== '';
+    if (rules.location_required && !hasLoc) return bad(res, 'Your location is needed for batha. Turn on location for this website and try again.');
+    if (rules.photo_required && !b.photo) return bad(res, 'Please take a photo as proof for batha.');
+    const now = Date.now(), today = A.istParts(now).date, yday = A.istParts(now - 86400000).date;
+    const recent = await B.punchesBetween(emp.id, yday, today), by = {}; recent.forEach(p => { (by[p.batha_date] = by[p.batha_date] || []).push(p); });
+    let date = today, first = null;
+    if (kind === 'in') {
+      const t = B.sessionOf(by[today] || []);
+      if (t.first && !t.last) return bad(res, 'You have already punched in for batha. Punch out when you finish.', 409);
+      if (t.first && t.last) return bad(res, 'You have already completed batha for today.', 409);
+      const y = B.sessionOf(by[yday] || []); if (y.open && now - new Date(y.first.punched_at).getTime() < OPEN_MAX_MS) return bad(res, 'You have not punched out of your last batha. Punch out first.', 409);
+    } else {
+      const cands = [yday, today].map(d => ({ d, s: B.sessionOf(by[d] || []) })).filter(x => x.s.open && now - new Date(x.s.first.punched_at).getTime() < OPEN_MAX_MS);
+      if (!cands.length) return bad(res, 'Punch in for batha first.', 409);
+      const c = cands[cands.length - 1]; date = c.d; first = c.s.first;
+      if (now - new Date(first.punched_at).getTime() < 2 * 60000) return bad(res, 'Wait a minute or two after punching in before you punch out.', 409);
+    }
+    let photo = null; if (b.photo) photo = await savePunchPhoto(b.photo);
+    let site = emp.site || ''; if (hasLoc) { const near = A.nearestSite(await S.sitesWithLocation(), lat, lng, att); if (near && near.distance <= near.allow) site = near.name; }
+    const row = { employee_id: emp.id, batha_date: date, kind, punched_at: new Date(now).toISOString(), site, lat: hasLoc ? lat : null, lng: hasLoc ? lng : null, accuracy_m: Number.isFinite(Number(b.accuracy)) ? Math.round(Number(b.accuracy)) : null, photo_path: photo, device_id: device, client_id: clientId, note: '' };
+    const { error } = await supabase.from('batha_punches').insert(row);
+    if (error) { if (error.code === '23505') return res.json({ success: true, duplicate: true }); throw error; }
+    const sync = kind === 'out' ? await B.syncDay(emp, date, rules) : { row: null };
+    await logActivity(req, { category: 'payroll', action: kind === 'in' ? 'batha_in' : 'batha_out', entityType: 'batha', entityLabel: `${emp.emp_code} batha ${kind}${site ? ' at ' + site : ''}`, user: req.actor });
+    res.json({ success: true, kind, at: row.punched_at, site, date, hours: sync.row ? Number(sync.row.hours) : null, status: sync.row ? sync.row.status : null, amount: sync.row ? Number(sync.row.amount) : null });
+  } catch (e) { failB(res, e, 'POST /me/batha/punch'); }
 });
 
 router.get('/dashboard', async (req, res) => {

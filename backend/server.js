@@ -48,6 +48,7 @@ const feedbackRouter  = require('./routes/feedback');
 const vehicleDocsRouter = require('./routes/vehicledocs');
 const payrollRouter = require('./routes/payroll');
 const meRouter = require('./routes/me');
+const bathaRouter = require('./routes/batha');
 const attendanceRouter = require('./routes/attendance');
 const overviewRouter = require('./routes/overview');
 const documentsUtil   = require('./utils/documents');
@@ -113,6 +114,7 @@ app.use((req, res, next) => {
 // Cap body size — the app only ever posts small JSON payloads (log entries),
 // so this blocks accidental/malicious oversized requests.
 app.use('/api/me/punch', express.json({ limit: '700kb' }));
+app.use('/api/me/batha/punch', express.json({ limit: '700kb' }));   // a batha punch carries a photo
 app.use('/api/me/muster', express.json({ limit: '700kb' }));   // the muster can carry one small photo   // a punch carries a small selfie, so this one address takes a larger body
 app.use(express.json({ limit: '200kb' }));   // the app only ever sends JSON, so no other body format is accepted
 
@@ -194,6 +196,7 @@ app.use('/api/permissions', permissionsRouter);
 app.use('/api/account',  accountRouter);       // the signed-in person's own PIN change
 app.use('/api/me', meRouter);                // the employee's own attendance app (Employee ID sign-in)
 app.use('/api/overview', overviewRouter);       // site cost sheet on the Home screen
+app.use('/api/batha', bathaRouter);             // Batha (daily allowance): settings, report, daily records
 app.use('/api/attendance', attendanceRouter);   // live board, rules, requests and sign-in help for the Admin
 app.use('/api/payroll', payrollRouter);   // employees, attendance, monthly payroll and pay slips
 app.use('/api/vehicle-docs', vehicleDocsRouter);   // each vehicle's Insurance / Permit / Tax / FC / PUCC dates and registration date

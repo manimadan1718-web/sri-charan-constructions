@@ -7,7 +7,7 @@
  *     The cache is only a fallback for when the network fails.
  *   • Bump VERSION whenever you change the list below, so old caches are cleaned up.
  */
-const VERSION = 'v42';
+const VERSION = 'v43';
 const SHELL   = `scc-shell-${VERSION}`;
 const RUNTIME = `scc-runtime-${VERSION}`;
 
@@ -24,7 +24,7 @@ const PRECACHE = [
   '/js/account.js',
   '/js/vehicledocs.js',
   '/js/payroll.js',
-  '/js/attendance-admin.js',
+  '/js/attendance-admin.js', '/js/batha-admin.js',
   '/me.html',
   '/css/me.css',
   '/js/me.js',

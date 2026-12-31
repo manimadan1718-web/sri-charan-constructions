@@ -243,10 +243,12 @@ function parseEmployee(b, cfg) {
     const ifsc = clean(b.ifsc, 11).toUpperCase().replace(/\s/g, ''); if (ifsc && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifsc)) throw new Error('The IFSC code looks wrong (4 letters, a zero, then 6 letters or digits).');
     const pan = clean(b.pan, 10).toUpperCase().replace(/\s/g, ''); if (pan && !/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(pan)) throw new Error('The PAN looks wrong (5 letters, 4 digits, 1 letter).');
     const flag = (v, d) => (v === undefined ? d : !!v);
+    if (b.batha_half !== undefined && b.batha_full !== undefined && Number(b.batha_half || 0) > Number(b.batha_full || 0)) throw new Error('The half day batha cannot be more than the full day batha.');
     return { fields: {
       name, designation, site: clean(b.site, 80), phone: digits(b.phone, 10, 15, 'The phone number'), address: clean(b.address, 250), emergency_name: clean(b.emergency_name, 80), emergency_phone: digits(b.emergency_phone, 10, 15, 'The emergency phone number'),
       notes: clean(b.notes, 300), joined_on, left_on, status: left_on || b.status === 'left' ? 'left' : 'active', monthly_ctc, structure,
       tds_monthly: r2(num(b.tds_monthly === undefined || b.tds_monthly === '' ? 0 : b.tds_monthly, 0, 1000000, 'Income tax (TDS) per month')), pf_applicable: flag(b.pf_applicable, true), esi_applicable: flag(b.esi_applicable, true), pt_applicable: flag(b.pt_applicable, true),
+      ...(b.batha_half === undefined && b.batha_full === undefined ? {} : { batha_half: r2(num(b.batha_half === undefined || b.batha_half === '' || b.batha_half === null ? 0 : b.batha_half, 0, 100000, 'The half day batha')), batha_full: r2(num(b.batha_full === undefined || b.batha_full === '' || b.batha_full === null ? 0 : b.batha_full, 0, 100000, 'The full day batha')) }),
       bank_name: clean(b.bank_name, 80), bank_account: digits(b.bank_account, 6, 20, 'The bank account number'), ifsc, pan, uan: digits(b.uan, 12, 12, 'The UAN'), esi_no: digits(b.esi_no, 10, 17, 'The ESI number'),
     } };
   } catch (e) { return { error: e.message }; }
